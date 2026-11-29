@@ -164,6 +164,17 @@ def test_external_polish_ignores_backup(tmp_path):
     assert t.external_polish(mkv).name == "odc.polski.srt"
 
 
+def test_net_path_uses_share_when_drive_missing(tmp_path, monkeypatch):
+    import string
+    free = next(d for d in reversed(string.ascii_uppercase) if not Path(d + ":\\").exists())
+    (tmp_path / "Serial").mkdir()
+    (tmp_path / "Serial" / "odc.mkv").write_bytes(b"x")
+    monkeypatch.setenv("MKV_DRIVE_MAP", f"{free}:={tmp_path}")
+    assert t.net_path(Path(f"{free}:\\Serial\\odc.mkv")) == tmp_path / "Serial" / "odc.mkv"
+    assert t.net_path(Path(f"{free}:\\Serial\\brak.mkv")) == Path(f"{free}:\\Serial\\brak.mkv")
+    assert t.net_path(tmp_path / "Serial" / "odc.mkv") == tmp_path / "Serial" / "odc.mkv"
+
+
 def test_locate_done(tmp_path):
     moved = tmp_path / "skonczone" / "Serial" / "odc.mkv"
     moved.parent.mkdir(parents=True)

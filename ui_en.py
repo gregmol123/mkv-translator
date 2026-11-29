@@ -141,6 +141,7 @@ EN = {
     'Wyczyść całą kolejkę': 'Clear the whole queue',
     'Zapisz kolejkę do pliku...': 'Save queue to file...',
     'Priorytet': 'Priority',
+    '    dysk {0} nie jest podłączony — używam {1}': '    drive {0} is not connected — using {1}',
     '▲ wysoki': '▲ high',
     'normalny': 'normal',
     '▼ niski': '▼ low',

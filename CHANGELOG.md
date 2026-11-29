@@ -4,6 +4,12 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.10] — 2026-11-29
+
+### Poprawione
+
+- Plik na niepodłączonym dysku sieciowym (np. `W:` po restarcie komputera) jest otwierany przez adres udziału (`\\serwer\udział`) zamiast kończyć się błędem „No such file”. Udział program bierze z zapamiętanych połączeń Windows albo ze zmiennej `MKV_DRIVE_MAP` (np. `W:=\\serwer\udział`).
+
 ## [1.9] — 2026-11-29
 
 ### Poprawione

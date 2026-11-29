@@ -93,7 +93,7 @@ def source_order(source):
 LINE_WIDTH = 42          # maksymalna długość linii napisów
 GOOGLE_CHAR_LIMIT = 4500
 CLAUDE_MODEL = "claude-opus-5-5"
-VERSION = "1.9"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
+VERSION = "1.10"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
 OLLAMA_MODEL = "gemma4:31b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 
@@ -2535,12 +2535,50 @@ def transcribe(mkv, audio, args, tmp, engine=None, info=None):
     return cues, lang
 
 
+def drive_shares():
+    """Litery dysków sieciowych -> udział: z MKV_DRIVE_MAP ("W:=\\\\serwer\\udział;X:=...") i z zapamiętanych
+    połączeń Windows (HKCU\\Network) — działa także wtedy, gdy litera chwilowo nie jest podłączona."""
+    shares = {}
+    for pair in os.environ.get("MKV_DRIVE_MAP", "").split(";"):
+        if "=" in pair:
+            drive, share = pair.split("=", 1)
+            shares[drive.strip().upper().rstrip(":\\") + ":"] = share.strip().rstrip("\\")
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Network") as key:
+                for n in range(winreg.QueryInfoKey(key)[0]):
+                    letter = winreg.EnumKey(key, n)
+                    with winreg.OpenKey(key, letter) as sub:
+                        shares.setdefault(letter.upper() + ":", winreg.QueryValueEx(sub, "RemotePath")[0].rstrip("\\"))
+        except OSError:
+            pass
+    return shares
+
+
+def net_path(path):
+    """Plik na niepodłączonym dysku sieciowym (np. W: po restarcie komputera) — ten sam plik przez adres udziału.
+    Gdy litera działa albo udział nie jest znany, ścieżka zostaje bez zmian."""
+    drive = path.drive.upper()
+    if len(drive) != 2 or drive[1] != ":" or Path(drive + "\\").exists():
+        return path
+    share = drive_shares().get(drive)
+    if not share:
+        return path
+    alt = Path(share + str(path)[2:])
+    if alt.exists():
+        print(tr('    dysk {0} nie jest podłączony — używam {1}', drive, share))
+        return alt
+    return path
+
+
 def process(mkv, args, engine):
     """Przetwarza jeden plik; zwraca "Gotowe", "Do sprawdzenia" (kontrola jakości znalazła podejrzane miejsca),
     "Ma polskie" (polskie napisy już są) albo "Pominięto"."""
-    if mkv.suffix.lower() in SUB_EXTS:
-        return process_subtitle(mkv, args, engine)
+    if Path(mkv).suffix.lower() in SUB_EXTS:
+        return process_subtitle(net_path(Path(mkv)), args, engine)
     print(f"\n[{time.strftime('%H:%M')}] {mkv.name}")
+    mkv = net_path(Path(mkv))
     OUT["code"] = code = getattr(args, "target", "pl")
     if args.lektor and code != "pl":
         print(tr('    lektor jest dostępny tylko dla napisów polskich — pomijam go'))
