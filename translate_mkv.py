@@ -93,7 +93,7 @@ def source_order(source):
 LINE_WIDTH = 42          # maksymalna długość linii napisów
 GOOGLE_CHAR_LIMIT = 4500
 CLAUDE_MODEL = "claude-opus-5-5"
-VERSION = "1.8"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
+VERSION = "1.9"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
 OLLAMA_MODEL = "gemma4:31b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 
@@ -266,6 +266,8 @@ cancel = threading.Event()   # ustawiane przyciskiem Stop w oknie kolejki
 
 # folder programu: obok leżą audio_tools.py i środowisko audio_env
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+if APP_DIR.name.lower() == "dist" and (APP_DIR.parent / "audio_tools.py").exists():
+    APP_DIR = APP_DIR.parent                  # .exe prosto z budowania (PyInstaller): kolejka, dziennik i audio_env z folderu projektu
 PIPER_VOICES = ["pl_PL-darkman-medium", "pl_PL-gosia-medium", "pl_PL-mc_speech-medium"]
 WHISPER_MODELS = ["large-v3", "large-v3-turbo", "medium", "small"]   # od najdokładniejszego
 XTTS_VOICES = ["Damien Black", "Viktor Menelaos", "Aaron Dreschner", "Ana Florence", "Claribel Dervla"]
@@ -1124,10 +1126,26 @@ def similar(a, b):
 
 
 def glossary_file(video):
-    """slowniczek.json w folderze serialu ("Serial/Season 01/odc.mkv" -> "Serial/")."""
+    """Słowniczek serialu w folderze programu: slowniczki/<nazwa folderu serialu>.json — obok filmów nic nie zostaje
+    ("Serial/Season 01/odc.mkv" -> "Serial"). Nazwa folderu, nie pełna ścieżka: serial przeniesiony na inny dysk
+    zachowuje słowniczek. Dawny slowniczek.json z folderu serialu przenosi się tu przy pierwszym użyciu.
+    MKV_GLOSSARY_DIR=. — stary układ (słowniczek w folderze serialu)."""
     folder = video.parent
+    series = folder.parent if SEASON_DIR_RE.match(folder.name) else folder
     name = GLOSSARY_NAME if OUT["code"] == "pl" else GLOSSARY_NAME.replace(".json", f".{OUT['code']}.json")
-    return (folder.parent if SEASON_DIR_RE.match(folder.name) else folder) / name
+    old = series / name
+    where = os.environ.get("MKV_GLOSSARY_DIR", str(APP_DIR / "slowniczki"))
+    if where == ".":
+        return old
+    key = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", series.name or "film").strip(" .") or "film"
+    new = Path(where) / (key + ("" if OUT["code"] == "pl" else f".{OUT['code']}") + ".json")
+    if not new.exists() and old.exists():
+        try:
+            new.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(new))
+        except OSError:
+            return old                        # np. dysk tylko do odczytu — zostaje stary układ
+    return new
 
 
 def load_glossary(path):
@@ -1143,6 +1161,7 @@ def save_glossary(path, names):
                     "\"M\" mówi tłumaczowi, czy postać to kobieta, czy mężczyzna.",
             "imiona": dict(sorted(names.items()))}
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, path)
@@ -1938,11 +1957,42 @@ def _write_backups(log):
         pass
 
 
+def media_duration(path):
+    """Długość obrazu i dźwięku (najdłuższa z tych ścieżek), bez napisów — ostatnia kwestia starych napisów
+    potrafi kończyć się kilka sekund po filmie i wydłużać cały plik. None, gdy nie da się odczytać."""
+    res = run(["ffprobe", "-v", "error", "-show_entries",
+               "format=duration:stream=codec_type,duration:stream_tags=DURATION", "-of", "json", str(path)])
+    try:
+        info = json.loads(res.stdout or "{}")
+    except ValueError:
+        return None
+    lengths = []
+    for s in info.get("streams", []):
+        if s.get("codec_type") not in ("video", "audio"):
+            continue
+        value = s.get("duration")
+        tag = (s.get("tags") or {}).get("DURATION")
+        try:
+            if value not in (None, "N/A"):
+                lengths.append(float(value))
+            elif tag:
+                h, m, sec = tag.split(":")
+                lengths.append(int(h) * 3600 + int(m) * 60 + float(sec))
+        except ValueError:
+            continue
+    if lengths:
+        return max(lengths)
+    try:
+        return float(info["format"]["duration"])
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def check_remux(mkv, new, audio=None, subs=None):
-    """Zanim nowy plik zastąpi oryginał: musi dać się odczytać, mieć tę samą długość, te same ścieżki obrazu
-    i rozdziały oraz oczekiwaną liczbę ścieżek dźwięku i napisów (audio/subs; None = bez sprawdzania)."""
+    """Zanim nowy plik zastąpi oryginał: musi dać się odczytać, mieć tę samą długość obrazu i dźwięku, te same
+    ścieżki obrazu i rozdziały oraz oczekiwaną liczbę ścieżek dźwięku i napisów (audio/subs; None = bez sprawdzania)."""
     problems = []
-    old_len, new_len = duration(mkv), duration(new)
+    old_len, new_len = media_duration(mkv), media_duration(new)
     if new_len is None or old_len is not None and abs(old_len - new_len) > 2:
         problems.append(tr('długość {0} zamiast {1}', new_len, old_len))
     else:
@@ -2088,6 +2138,8 @@ def external_polish(mkv):
             if not is_companion(f, mkv.stem):
                 continue
             tags = set(re.split(r"[^a-zа-я]+", name[len(stem):]))
+            if "bak" in tags or name.endswith(".rozpoznane.ru"):
+                continue                      # kopia poprzednich napisów albo plik pośredni — to nie są gotowe napisy
             if tags & target_words():
                 return f
             if not tags & others:
@@ -2347,6 +2399,30 @@ ASR_UNSURE = 0.6                             # pewność rozpoznania kwestii, po
 ASR_UNSURE_SHARE = 0.15                      # przy takim udziale niepewnych kwestii plik idzie "Do sprawdzenia"
 
 
+def asr_leftovers(mkv):
+    """Pliki pośrednie rozpoznawania mowy obok filmu: zapis GigaAM i Whispera (tryb dwóch modeli),
+    pewność kwestii, mówcy i opis — do usunięcia, gdy napisy są już w pliku MKV."""
+    srt = mkv.with_suffix(".rozpoznane.ru.srt")
+    files = [srt, mkv.with_suffix(".rozpoznane.ru.json")]
+    for base in (str(srt), str(srt) + ".whisper.srt"):
+        files += [Path(base), Path(base + ".pewnosc.json"), Path(base + ".mowcy.json")]
+    return list(dict.fromkeys(files))
+
+
+def clean_after(mkv, code):
+    """Po udanym tłumaczeniu: usuwa pliki pośrednie rozpoznawania mowy, częściowe tłumaczenie
+    i kopię poprzednich napisów (.pl.bak.srt) — obok filmu zostaje tylko wynik."""
+    removed = 0
+    for leftover in asr_leftovers(mkv) + [mkv.with_suffix(f".{code}.part.json"), mkv.with_suffix(f".{code}.bak.srt")]:
+        try:
+            if leftover.exists():
+                leftover.unlink()
+                removed += 1
+        except OSError:
+            pass                              # np. plik otwarty — nie przerywa pracy
+    return removed
+
+
 def transcribe(mkv, audio, args, tmp, engine=None, info=None):
     """Rozpoznaje mowę ze ścieżki dźwiękowej; zwraca (kwestie, język). Wynik zostaje w <nazwa>.rozpoznane.ru.srt
     (nazwa historyczna — plik może zawierać też inny język).
@@ -2573,7 +2649,7 @@ def process(mkv, args, engine):
                            f"{SPEECH_SOURCE} ({args.asr})" if from_speech else "napisy")
             print(tr('    zapisano {0}', srt_out.name))
             if sidecar:
-                mkv.with_suffix(".rozpoznane.ru.srt").unlink(missing_ok=True)   # plik pośredni
+                clean_after(mkv, code)        # wynikiem jest .pl.srt — pliki pośrednie i stara kopia znikają
 
         voice = None
         if args.lektor:
@@ -2608,11 +2684,9 @@ def process(mkv, args, engine):
                     raise FatalError(tr('nie da się podmienić oryginału ({0}) — oryginał pozostał bez zmian', e))
                 shutil.rmtree(voice_part, ignore_errors=True)
                 # napisy są już w pliku — usuwamy tylko pliki pośrednie utworzone przez program
-                for leftover in ([srt_out] if own_srt else []) + [mkv.with_suffix(".rozpoznane.ru.srt"),
-                                                                    mkv.with_suffix(".rozpoznane.ru.json"),
-                                                                    mkv.with_suffix(".rozpoznane.ru.srt.pewnosc.json"),
-                                                                    mkv.with_suffix(".rozpoznane.ru.srt.mowcy.json")]:
-                    leftover.unlink(missing_ok=True)
+                if own_srt:
+                    srt_out.unlink(missing_ok=True)
+                clean_after(mkv, code)
                 print(tr('    zapisano w oryginalnym pliku: {0}', mkv.name))
             else:
                 shutil.rmtree(voice_part, ignore_errors=True)

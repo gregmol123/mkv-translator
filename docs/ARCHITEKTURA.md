@@ -62,4 +62,4 @@ Wszystkie teksty dla użytkownika przechodzą przez `tr("polski tekst {0}", argu
 | `<film>.pl.part.json` | częściowe tłumaczenie do wznowienia |
 | `<film>.rozpoznane.ru.srt` | tekst rozpoznany z mowy |
 | `<film>.lektor.part/` | gotowe kwestie lektora do wznowienia |
-| `slowniczek.json` | pisownia imion w serialu (folder serialu) |
+| `slowniczki\<serial>.json` | pisownia imion w serialu (folder programu; dawny `slowniczek.json` z folderu serialu przenosi się tu sam) |

@@ -135,6 +135,35 @@ def test_speech_translated_report_and_log(tmp_path):
     assert t.speech_translated(report, log) == {"H:\\A\\a1.mkv": "2026-11-01 10:00", "H:\\B\\b1.mkv": "2026-11-02 10:00"}
 
 
+def test_asr_leftovers_include_whisper_files(tmp_path):
+    names = {p.name for p in t.asr_leftovers(tmp_path / "odc.mkv")}
+    assert {"odc.rozpoznane.ru.srt", "odc.rozpoznane.ru.json", "odc.rozpoznane.ru.srt.pewnosc.json",
+            "odc.rozpoznane.ru.srt.whisper.srt", "odc.rozpoznane.ru.srt.whisper.srt.pewnosc.json"} <= names
+
+
+def test_media_duration_ignores_subtitles(tmp_path):
+    """Napisy kończące się po filmie nie wydłużają długości używanej przy kontroli złożonego pliku."""
+    import shutil, subprocess
+    if not shutil.which("ffmpeg"):
+        import pytest
+        pytest.skip("brak ffmpeg")
+    srt = tmp_path / "a.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:09,000\nTekst\n\n", encoding="utf-8")
+    mkv = tmp_path / "a.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=3:s=160x120", "-i", str(srt),
+                    "-map", "0", "-map", "1", "-c:v", "libx264", "-c:s", "srt", str(mkv)], check=True)
+    assert t.duration(mkv) > 8 and abs(t.media_duration(mkv) - 3) < 0.5
+
+
+def test_external_polish_ignores_backup(tmp_path):
+    mkv = tmp_path / "odc.avi"
+    mkv.write_bytes(b"x")
+    t.write_srt([cue("Cześć, jak się masz?")], tmp_path / "odc.pl.bak.srt")
+    assert t.external_polish(mkv) is None
+    t.write_srt([cue("Cześć, jak się masz?")], tmp_path / "odc.polski.srt")
+    assert t.external_polish(mkv).name == "odc.polski.srt"
+
+
 def test_locate_done(tmp_path):
     moved = tmp_path / "skonczone" / "Serial" / "odc.mkv"
     moved.parent.mkdir(parents=True)

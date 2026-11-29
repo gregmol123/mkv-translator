@@ -4,6 +4,17 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.9] — 2026-11-29
+
+### Poprawione
+
+- Kontrola złożonego MKV porównuje długość obrazu i dźwięku, bez napisów. Stara polska ścieżka kończąca się kilka sekund po filmie wydłużała oryginał i nowy plik był odrzucany jako „za krótki” (błąd „długość … zamiast …”).
+- Po wbudowaniu napisów program usuwa też pliki pośrednie Whispera z trybu dwóch modeli (`.rozpoznane.ru.srt.whisper.srt*`).
+- Po udanym tłumaczeniu obok filmu zostaje tylko wynik: program usuwa wszystkie pliki pośrednie rozpoznawania mowy (`.rozpoznane.*`, pewność, mówcy, zapis Whispera), częściowe tłumaczenie i kopię poprzednich napisów `.pl.bak.srt` — także przy plikach AVI/TS.
+- Kopia `.pl.bak.srt` nie jest już brana za gotowe polskie napisy (plik był pomijany jako „ma już napisy”).
+- Słowniczki imion seriali są w folderze programu (`slowniczki\<serial>.json`), nie obok filmów; dawne `slowniczek.json` przenoszą się same. `MKV_GLOSSARY_DIR=.` przywraca stary układ.
+- `.exe` uruchomiony prosto z folderu `dist` (po budowaniu) używa kolejki, dziennika i `audio_env` z folderu projektu.
+
 ## [1.8] — 2026-11-28
 
 ### Dodane
