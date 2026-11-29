@@ -768,9 +768,12 @@ class QueueApp:
             self.update_status()
 
     def requeue(self):
-        """Ustawia zaznaczone pliki z powrotem jako oczekujące (np. żeby przetłumaczyć je ponownie)."""
+        """Ustawia zaznaczone pliki z powrotem jako oczekujące — do ponownego tłumaczenia: pliki, które mają już
+        napisy (gotowe, „ma już napisy”, do sprawdzenia), dostają tryb „od nowa”, żeby nie zostały znowu pominięte."""
         for item in self.tree.selection():
             if item != self.current:
+                if self.state_of(item) in ("Gotowe", "Ma polskie", "Do sprawdzenia", "Pominięto"):
+                    self.modes[item] = "repair"
                 self.set_state(item, self.WAITING)
         self.update_status()
 

@@ -4,6 +4,12 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.11] — 2026-11-29
+
+### Poprawione
+
+- „Ponów” przy pliku, który ma już napisy (gotowy, „ma już napisy”, do sprawdzenia), tłumaczy go od nowa — wcześniej plik był znowu pomijany.
+
 ## [1.10] — 2026-11-29
 
 ### Poprawione
