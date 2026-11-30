@@ -142,6 +142,11 @@ EN = {
     'Zapisz kolejkę do pliku...': 'Save queue to file...',
     'Priorytet': 'Priority',
     '    dysk {0} nie jest podłączony — używam {1}': '    drive {0} is not connected — using {1}',
+    '    udział sieciowy niedostępny ({0}) — czekam na połączenie...': '    network share unavailable ({0}) — waiting for the connection...',
+    '    połączenie wróciło — kontynuuję': '    connection is back — continuing',
+    'udział sieciowy {0} niedostępny od {1} min': 'network share {0} unavailable for {1} min',
+    '    błąd zapisu/odczytu w sieci ({0}) — wznowię plik po powrocie połączenia':
+        '    network read/write error ({0}) — the file will be resumed once the connection is back',
     '▲ wysoki': '▲ high',
     'normalny': 'normal',
     '▼ niski': '▼ low',

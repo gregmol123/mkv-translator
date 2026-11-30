@@ -93,7 +93,7 @@ def source_order(source):
 LINE_WIDTH = 42          # maksymalna długość linii napisów
 GOOGLE_CHAR_LIMIT = 4500
 CLAUDE_MODEL = "claude-opus-5-5"
-VERSION = "1.11"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
+VERSION = "1.12"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
 OLLAMA_MODEL = "gemma4:31b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 
@@ -1229,7 +1229,10 @@ def unify_names(sources, outputs, glossary_path):
 
 QUALITY_REPORT = Path(os.environ.get("MKV_QUALITY_REPORT") or APP_DIR / "raport_jakosci.csv")
 LOOP_RE = re.compile(r"\b(\w+)(?:\W+\1\b){4,}", re.IGNORECASE)      # 5 razy to samo słowo pod rząd
-REPEAT_RE = re.compile(r"\b(\w+)(?:\W+\1\b){1,}", re.IGNORECASE)    # powtórzenie w oryginale ("Нет-нет")
+# powtórzenie w oryginale ("Нет-нет", "Ну-ка, ну-ка") — słowo może mieć łącznik
+REPEAT_RE = re.compile(r"(?<![\w-])(\w+(?:-\w+)*)(?:\W+\1(?!\w)){1,}", re.IGNORECASE)
+# słowo sklejone z dwóch alfabetów ("sukinсына") — model wtrącił kawałek oryginału
+MIXED_RE = re.compile(r"[^\W\d_а-яёіїєґ][а-яёіїєґ]|[а-яёіїєґ][^\W\d_а-яёіїєґ]", re.IGNORECASE)
 
 
 def srt_seconds(stamp):
@@ -1277,7 +1280,7 @@ def segment_issues(src, out, lang):
     # "Rick.", "Deb!", "Jim Clark.", "Hm?" — imiona i wykrzykniki brzmią po polsku tak samo; to nie błąd
     # (tylko dla alfabetu łacińskiego — z cyrylicy nawet imię trzeba zapisać po polsku: Саша -> Sasza)
     same_ok = lang not in ("ru", "uk") and len(words) <= 3 and all(w[0].isupper() or len(w) <= 3 for w in words)
-    if still_source(out, lang) and not same_ok:
+    if still_source(out, lang) and not same_ok or lang in ("ru", "uk") and MIXED_RE.search(out):
         found.append("w języku oryginału")
     elif not out.strip() or out.strip() == src.strip() and not same_ok:
         found.append("nieprzetłumaczone")
@@ -2572,12 +2575,49 @@ def net_path(path):
     return path
 
 
+SHARE_WAIT = 15 * 60      # tyle czekamy na powrót udziału sieciowego, zanim kolejka stanie
+
+
+def network_path(path):
+    """Plik na udziale sieciowym (\\\\serwer\\udział albo litera dysku sieciowego)."""
+    path = Path(path)
+    return path.drive.startswith("\\\\") or path.drive.upper() in drive_shares()
+
+
+def share_online(path):
+    """Czy udział z tym plikiem odpowiada — przez literę albo przez adres udziału."""
+    path = Path(path)
+    if Path(path.anchor).exists():
+        return True
+    share = drive_shares().get(path.drive.upper())
+    return bool(share) and Path(share + "\\").exists()
+
+
+def wait_for_share(path, timeout=SHARE_WAIT, step=10):
+    """Chwilowy zanik łącza z serwerem nie może oznaczyć całej kolejki jako błędnej: czekamy na powrót udziału.
+    Gdy nie wraca przez `timeout` sekund — ToolDown zatrzymuje kolejkę (plik zostaje do wznowienia)."""
+    if not network_path(path) or share_online(path):
+        return
+    print(tr('    udział sieciowy niedostępny ({0}) — czekam na połączenie...', Path(path).anchor))
+    end = time.time() + timeout
+    while time.time() < end:
+        if cancel.is_set():
+            raise Cancelled()
+        time.sleep(step)
+        if share_online(path):
+            print(tr('    połączenie wróciło — kontynuuję'))
+            return
+    raise ToolDown(tr('udział sieciowy {0} niedostępny od {1} min', Path(path).anchor, timeout // 60))
+
+
 def process(mkv, args, engine):
     """Przetwarza jeden plik; zwraca "Gotowe", "Do sprawdzenia" (kontrola jakości znalazła podejrzane miejsca),
     "Ma polskie" (polskie napisy już są) albo "Pominięto"."""
     if Path(mkv).suffix.lower() in SUB_EXTS:
+        wait_for_share(mkv)
         return process_subtitle(net_path(Path(mkv)), args, engine)
     print(f"\n[{time.strftime('%H:%M')}] {mkv.name}")
+    wait_for_share(mkv)
     mkv = net_path(Path(mkv))
     OUT["code"] = code = getattr(args, "target", "pl")
     if args.lektor and code != "pl":

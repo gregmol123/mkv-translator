@@ -86,6 +86,8 @@ class QueueApp:
         self.running = False
         self.current = None
         self.modes = {}                       # przerwane pliki: "resume" albo "restart"
+        self.forced = set()                   # tłumaczone od nowa — przerwanie i wznowienie tego nie kasuje
+        self.net_retries = {}                 # ile razy plik wznawiano po zaniku łącza z serwerem
         self.states = {}                      # stan pliku (klucz po polsku); w tabeli widać tr(stan)
         self.tracks = {}                      # ścieżka napisów wybrana ręcznie dla pliku (numer od 1)
         self.prios = {}                       # priorytet pliku: 1 wysoki, -1 niski (brak = normalny)
@@ -983,15 +985,17 @@ class QueueApp:
             self.set_track(item, entry.get("track"))
             if entry.get("root"):
                 self.roots[item] = entry["root"]
-            if entry.get("mode") == "repair" and state == self.WAITING:
-                self.modes[item] = "repair"       # „od nowa” przetrwa zamknięcie programu
+            if entry.get("mode") == "repair" and state in (self.WAITING, "Przerwano"):
+                self.forced.add(item)             # „od nowa” przetrwa zamknięcie programu i przerwanie
+                if state == self.WAITING:
+                    self.modes[item] = "repair"
 
     def save_queue(self):
         if not self.queue_file:
             return
         items = [{"path": str(Path(self.tree.set(i, "dir")) / self.tree.set(i, "file")),
                   "state": self.state_of(i), "root": self.roots.get(i), "track": self.tracks.get(i),
-                  **({"mode": "repair"} if self.modes.get(i) == "repair" else {}),
+                  **({"mode": "repair"} if self.modes.get(i) == "repair" or i in self.forced else {}),
                   **({"priority": self.prios[i]} if self.prios.get(i) else {})}
                  for i in self.tree.get_children()]
         options = {name: self.safe_parallel() if name == "parallel" else getattr(self, name).get()
@@ -1328,6 +1332,8 @@ class QueueApp:
         mode = self.modes.pop(item, None)
         args.resume, args.restart = mode == "resume", mode == "restart"
         if mode == "repair":                  # "Popraw oznaczone": tłumaczenie od nowa mimo polskich napisów
+            self.forced.add(item)
+        if item in self.forced:               # także po wznowieniu przerwanego — inaczej "Ma polskie"
             args.force = True
         self.move_flag = self.move_done.get()
         threading.Thread(target=self.work, args=(item, mkv, args, self.model.get().strip(), self.safe_parallel()), daemon=True).start()
@@ -1351,6 +1357,26 @@ class QueueApp:
         except FatalError as e:
             print(tr('    BŁĄD: {0}', e))
             state = "Błąd"
+        except OSError as e:
+            # zanik łącza z serwerem w trakcie pliku: czekamy na udział i wznawiamy plik (najwyżej 3 razy)
+            tries = self.net_retries[item] = self.net_retries.get(item, 0) + 1
+            if not network_path(mkv) or tries > 3:
+                print(tr('    BŁĄD: {0}: {1}', type(e).__name__, e))
+                state = "Błąd"
+            else:
+                print(tr('    błąd zapisu/odczytu w sieci ({0}) — wznowię plik po powrocie połączenia', e))
+                try:
+                    wait_for_share(mkv)
+                    time.sleep(5)
+                    self.modes[item] = "resume"
+                    state = self.WAITING
+                except Cancelled:
+                    state = "Przerwano"
+                except ToolDown as down:
+                    print(tr('    BŁĄD: {0}\n    Zatrzymuję kolejkę — po naprawie wystarczy Start (plik zostanie wznowiony).', down))
+                    self.stop_reason = str(down)
+                    cancel.set()
+                    state = "Przerwano"
         except Exception as e:  # nieprzewidziany błąd nie może zatrzymać kolejki
             import traceback
             print(tr('    BŁĄD: {0}: {1}', type(e).__name__, e))
@@ -1393,7 +1419,9 @@ class QueueApp:
                 else:
                     if self.tree.exists(event[1]):
                         self.set_state(event[1], event[2])
-                    took = time.time() - (self.file_started or time.time())
+                    if event[2] not in ("Przerwano", self.WAITING):
+                        self.forced.discard(event[1])
+                    took =time.time() - (self.file_started or time.time())
                     if event[2] in self.FINISHED and took > 20:   # szybkie pominięcia zaniżałyby średnią
                         self.durations.append(took)
                     self.save_queue()

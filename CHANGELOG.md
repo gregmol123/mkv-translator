@@ -4,6 +4,15 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.12] — 2026-11-30
+
+### Poprawione
+
+- Kontrola zapętleń rozpoznaje powtórzenia słów z łącznikiem w oryginale („Ну-ка, ну-ка…”, „Нет-нет”) — wierne tłumaczenie takiego powtórzenia nie oznacza już pliku „Do sprawdzenia”. Dotyczy to także dźwięków sklejonych łącznikiem („Бу-бу-бу”).
+- Chwilowy zanik łącza z serwerem nie oznacza już całej kolejki jako „Błąd”: program czeka na powrót udziału (do 15 minut, potem kolejka staje), a plik przerwany w trakcie wznawia.
+- Plik dodany do tłumaczenia od nowa nie traci tego ustawienia po przerwaniu i wznowieniu kolejki — wcześniej był wtedy pomijany jako „Ma polskie”.
+- Słowo sklejone z liter łacińskich i cyrylicy („sukinсына”, „MЧS”) jest traktowane jak kwestia w języku oryginału i tłumaczone jeszcze raz.
+
 ## [1.11] — 2026-11-29
 
 ### Poprawione

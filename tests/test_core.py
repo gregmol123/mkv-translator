@@ -155,6 +155,24 @@ def test_media_duration_ignores_subtitles(tmp_path):
     assert t.duration(mkv) > 8 and abs(t.media_duration(mkv) - 3) < 0.5
 
 
+def test_repeat_in_source_is_not_a_loop():
+    """Powtórzenie słowa z łącznikiem w oryginale ("Ну-ка, ну-ка...") tłumaczone powtórzeniem to nie zapętlenie."""
+    src = "Ну-ка, ну-ка, ну-ка, ну-ка, ну-ка. А что это с Настей случайно вышло?"
+    out = "No, no, no, no, no. A co to z Nastią wyszło przypadkiem?"
+    assert "zapętlenia" not in t.segment_issues(src, out, "ru")
+    assert "zapętlenia" in t.segment_issues("А что это вышло?", "No, no, no, no, no. A co to wyszło?", "ru")
+
+
+def test_reduplicated_sound_is_not_a_loop():
+    """"Бу-бу-бу-бу-бу" (gadanie) przetłumaczone jako "Bu-bu-bu-bu-bu" to nie zapętlenie."""
+    assert "zapętlenia" not in t.segment_issues("Бу-бу-бу-бу-бу.", "Bu-bu-bu-bu-bu.", "ru")
+
+
+def test_mixed_alphabet_word_is_flagged():
+    assert "w języku oryginału" in t.segment_issues("Обложили этого сукиного сына.", "Otoczyli tego sukinсына.", "ru")
+    assert not t.segment_issues("Обложили этого сукиного сына.", "Otoczyli tego sukinsyna.", "ru")
+
+
 def test_external_polish_ignores_backup(tmp_path):
     mkv = tmp_path / "odc.avi"
     mkv.write_bytes(b"x")
@@ -173,6 +191,22 @@ def test_net_path_uses_share_when_drive_missing(tmp_path, monkeypatch):
     assert t.net_path(Path(f"{free}:\\Serial\\odc.mkv")) == tmp_path / "Serial" / "odc.mkv"
     assert t.net_path(Path(f"{free}:\\Serial\\brak.mkv")) == Path(f"{free}:\\Serial\\brak.mkv")
     assert t.net_path(tmp_path / "Serial" / "odc.mkv") == tmp_path / "Serial" / "odc.mkv"
+
+
+def test_wait_for_share(tmp_path, monkeypatch):
+    """Zanik udziału: czekamy na powrót, a gdy nie wraca — ToolDown zatrzymuje kolejkę zamiast błędów w każdym pliku."""
+    import string
+    import pytest
+    free = next(d for d in reversed(string.ascii_uppercase) if not Path(d + ":\\").exists())
+    share = tmp_path / "udzial"
+    monkeypatch.setenv("MKV_DRIVE_MAP", f"{free}:={share}")
+    path = Path(f"{free}:\\Serial\\odc.mkv")
+    assert t.network_path(path) and not t.network_path(tmp_path / "odc.mkv")
+    with pytest.raises(t.ToolDown):
+        t.wait_for_share(path, timeout=0.3, step=0.1)
+    share.mkdir()
+    t.wait_for_share(path, timeout=0.3, step=0.1)     # udział wrócił — bez wyjątku
+    t.wait_for_share(tmp_path / "odc.mkv")            # dysk lokalny nie jest sprawdzany
 
 
 def test_locate_done(tmp_path):
