@@ -93,7 +93,7 @@ def source_order(source):
 LINE_WIDTH = 42          # maksymalna długość linii napisów
 GOOGLE_CHAR_LIMIT = 4500
 CLAUDE_MODEL = "claude-opus-5-5"
-VERSION = "1.12"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
+VERSION = "1.13"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
 OLLAMA_MODEL = "gemma4:31b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 
@@ -249,6 +249,15 @@ class ToolDown(FatalError):
     """Awaria narzędzia, a nie pliku (Ollama, środowisko audio) — kolejka staje, plik czeka na następną próbę."""
 
 
+class NetworkError(FatalError):
+    """Zapis na udziale sieciowym nie powiódł się (np. błąd sieci 59) — plik do wznowienia, nie błędny."""
+
+
+def mux_error(path, message):
+    """Nieudane składanie pliku na serwerze to najczęściej chwilowy zanik łącza, a nie wada pliku."""
+    return NetworkError(message) if network_path(path) else FatalError(message)
+
+
 class OllamaDown(ToolDown):
     """Ollama nie odpowiada (np. komputer z kartą jest wyłączony)."""
 
@@ -270,6 +279,11 @@ if APP_DIR.name.lower() == "dist" and (APP_DIR.parent / "audio_tools.py").exists
     APP_DIR = APP_DIR.parent                  # .exe prosto z budowania (PyInstaller): kolejka, dziennik i audio_env z folderu projektu
 PIPER_VOICES = ["pl_PL-darkman-medium", "pl_PL-gosia-medium", "pl_PL-mc_speech-medium"]
 WHISPER_MODELS = ["large-v3", "large-v3-turbo", "medium", "small"]   # od najdokładniejszego
+# ElevenLabs (chmura, płatna od znaku): modele i gotowe głosy z biblioteki — klucz w ELEVENLABS_API_KEY
+ELEVEN_MODELS = {"ElevenLabs Multilingual v2": "eleven_multilingual_v2", "ElevenLabs v3": "eleven_v3",
+                 "ElevenLabs Flash v2.5": "eleven_flash_v2_5", "ElevenLabs Turbo v2.5": "eleven_turbo_v2_5"}
+ELEVEN_VOICES = ["George (JBFqnCBsd6RMkjVDRZzb)", "Brian (nPczCjzI2devNBz1zQrb)", "Daniel (onwK4e9ZLuTAKqWW03F9)",
+                 "Adam (pNInz6obpgDQGcFmaJgB)", "Rachel (21m00Tcm4TlvDq8ikWAM)"]
 XTTS_VOICES = ["Damien Black", "Viktor Menelaos", "Aaron Dreschner", "Ana Florence", "Claribel Dervla"]
 
 
@@ -538,7 +552,7 @@ def mux(mkv, out_path, srt=None, sub_count=0, voice=None, audio=(), replace_audi
     res = run(cmd + maps + opts + [str(out_path)])
     if res.returncode != 0:
         out_path.unlink(missing_ok=True)
-        raise FatalError(tr('ffmpeg nie złożył pliku MKV: {0}', res.stderr.strip()))
+        raise mux_error(out_path, tr('ffmpeg nie złożył pliku MKV: {0}', res.stderr.strip()))
 
 
 
@@ -566,7 +580,7 @@ def lektor_track(mkv, voice, audio, orig, out):
                "-map", "[lektor]", "-c:a", "aac", "-b:a", "192k", str(out)])
     if res.returncode != 0:
         out.unlink(missing_ok=True)
-        raise FatalError(tr('ffmpeg nie złożył pliku MKV: {0}', res.stderr.strip()))
+        raise mux_error(out, tr('ffmpeg nie złożył pliku MKV: {0}', res.stderr.strip()))
 
 
 def mux_mkvmerge(mkv, out_path, srt, voice, audio, replace_audio, drop_subs, drop_audio, orig):
@@ -605,7 +619,7 @@ def mux_mkvmerge(mkv, out_path, srt, voice, audio, replace_audio, drop_subs, dro
             lektor.unlink(missing_ok=True)
     if res.returncode not in (0, 1):            # 1 = ostrzeżenia, plik powstał
         out_path.unlink(missing_ok=True)
-        raise FatalError(tr('mkvmerge nie złożył pliku MKV: {0}', (res.stdout + res.stderr).strip()))
+        raise mux_error(out_path, tr('mkvmerge nie złożył pliku MKV: {0}', (res.stdout + res.stderr).strip()))
 
 
 # ---------------------------------------------------------------- SRT
@@ -2216,6 +2230,18 @@ def is_standalone_sub(f, videos):
 LANG_WINDOWS = 8                              # tyle 30-sekundowych próbek głosuje o języku mowy
 
 
+def center_silent(mkv, audio_index, start=300, length=180):
+    """Czy kanał centralny ścieżki 5.1/7.1 jest praktycznie cichy (najgłośniejszy fragment poniżej -50 dB).
+    Próbka ze środka pliku; krótszy plik — od początku. Gdy pomiar się nie uda, zakładamy, że środek gra."""
+    for ss in (start, 0):
+        res = run(["ffmpeg", "-hide_banner", "-ss", str(ss), "-t", str(length), "-i", str(mkv),
+                   "-map", f"0:a:{audio_index}", "-af", "pan=mono|c0=FC,volumedetect", "-f", "null", "-"])
+        m = re.search(r"max_volume:\s*(-?[\d.]+|-inf) dB", res.stderr or "")
+        if m:
+            return m.group(1) == "-inf" or float(m.group(1)) < -50
+    return False
+
+
 def detect_speech_language(mkv, audio_index, tmp, center=False):
     """Język mowy ścieżki: Whisper głosuje na LANG_WINDOWS próbkach rozłożonych po filmie (10–90% długości).
 
@@ -2460,6 +2486,10 @@ def transcribe(mkv, audio, args, tmp, engine=None, info=None):
         src, lang = main_audio(audio, source)
         info["audio_index"] = src         # D3: lektor ściszy tę samą ścieżkę, z której rozpoznano mowę
         surround = audio[src].get("channels", 2) >= 6
+        if surround and center_silent(mkv, src):
+            # "sztuczne" 5.1 z dialogami w lewym i prawym kanale (np. stare seriale z TV) — pusty środek
+            print(tr('    kanał centralny jest pusty — używam całego miksu'))
+            surround = False
         print(tr('    dźwięk: ścieżka #{0} [{1}], {2} kan. {3}', src + 1, lang_of(audio[src]) or '?',
                  audio[src].get("channels", '?'), tr('— kanał centralny (dialogi)') if surround else ''))
         ollama_unload()                       # cała pamięć karty dla modeli rozpoznawania mowy
@@ -2735,6 +2765,8 @@ def process(mkv, args, engine):
                 raise FatalError(tr('plik nie ma ścieżki dźwiękowej, do której można dodać lektora'))
             voice = Path(tmp) / "lektor.wav"
             helper = ["tts", srt_out, voice, "--engine", args.lektor, "--cache", voice_part]
+            if args.lektor == "elevenlabs" and getattr(args, "tts_model", None):
+                helper += ["--model", args.tts_model]
             run_helper(helper + (["--voice", args.voice] if args.voice else []))
         if want_mkv:
             print(tr('    składam plik MKV...'))
@@ -3199,11 +3231,12 @@ def main():
                     help=tr('z --whisper: rozpoznawanie mówców (pyannote) — myślniki dialogowe i płeć mówiącego; wymaga HF_TOKEN'))
     ap.add_argument("--separate", action="store_true",
                     help=tr('z --whisper: przed rozpoznawaniem oddziel głos od muzyki i efektów (Demucs)'))
-    ap.add_argument("--lektor", choices=["piper", "xtts"],
+    ap.add_argument("--lektor", choices=["piper", "xtts", "elevenlabs"],
                     help=tr('dodaj ścieżkę polskiego lektora (wynik: <nazwa>.pl.mkv)'))
     ap.add_argument("--revoice", action="store_true",
                     help=tr('z --lektor: nagraj lektora od nowa (np. inny silnik) z polskich napisów zapisanych w pliku, bez ponownego tłumaczenia; poprzednia ścieżka "Polski lektor" zostaje zastąpiona'))
     ap.add_argument("--voice", help=tr('głos lektora: nazwa głosu Piper/XTTS albo plik WAV z próbką (XTTS)'))
+    ap.add_argument("--tts-model", help=tr('z --lektor elevenlabs: model ElevenLabs (np. eleven_multilingual_v2, eleven_v3)'))
     ap.add_argument("--replace-audio", action="store_true",
                     help=tr('z --lektor: usuń oryginalne ścieżki dźwiękowe zamiast dodawać nową'))
     ap.add_argument("--plex-names", choices=["preview", "apply", "undo"],

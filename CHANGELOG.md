@@ -4,6 +4,17 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.13] — 2026-12-04
+
+### Dodane
+
+- Lektor z ElevenLabs (modele Multilingual v2, v3, Flash v2.5 i Turbo v2.5) do wyboru w polu „Silnik”; głos z listy gotowych albo identyfikator/nazwa z konta. Klucz API w zmiennej środowiskowej `ELEVENLABS_API_KEY`. Dziennik pokazuje, ile znaków zużyje plik; przerwany lektor wznawia się bez ponownego płacenia za gotowe kwestie.
+
+### Poprawione
+
+- Dźwięk 5.1 z pustym kanałem centralnym (dialogi w lewym i prawym kanale, np. stare seriale z TV) jest rozpoznawany z całego miksu — wcześniej program nie znajdował w nim mowy.
+- Nieudane składanie pliku MKV na serwerze (np. błąd sieci 59 przy krótkim zaniku łącza) wznawia plik po powrocie połączenia, zamiast oznaczać go jako „Błąd”.
+
 ## [1.12] — 2026-11-30
 
 ### Poprawione

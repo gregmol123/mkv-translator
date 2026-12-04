@@ -1006,6 +1006,69 @@ class XttsTTS:
         return best
 
 
+ELEVEN_MODEL = "eleven_multilingual_v2"
+ELEVEN_VOICE = "JBFqnCBsd6RMkjVDRZzb"          # George — gotowy głos z biblioteki ElevenLabs
+ELEVEN_LANG_MODELS = {"eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v3"}   # przyjmują language_code
+
+
+class ElevenLabsTTS:
+    """Lektor z chmury ElevenLabs (płatny, liczony w znakach). Klucz: zmienna środowiskowa ELEVENLABS_API_KEY.
+    Głos: identyfikator (20 znaków), "Nazwa (identyfikator)" z listy w oknie albo nazwa głosu z konta."""
+    rate = 24000
+    API = "https://api.elevenlabs.io/v1"
+
+    def __init__(self, voice, model=None):
+        self.key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        if not self.key:
+            sys.exit(tr("Brak klucza ElevenLabs: ustaw zmienną środowiskową ELEVENLABS_API_KEY i uruchom program ponownie."))
+        self.model = model or os.environ.get("ELEVENLABS_MODEL") or ELEVEN_MODEL
+        self.voice = self.voice_id(voice or ELEVEN_VOICE)
+        print(tr('    ElevenLabs: model {0}, głos {1}', self.model, self.voice), flush=True)
+
+    def request(self, method, path, body=None, timeout=120):
+        import json, urllib.request, urllib.error
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(self.API + path, data=data, method=method,
+                                     headers={"xi-api-key": self.key, "Content-Type": "application/json"})
+        for attempt in range(6):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:300]
+                if e.code == 401:
+                    sys.exit(tr("ElevenLabs odrzucił klucz API (401) — sprawdź ELEVENLABS_API_KEY."))
+                if e.code in (402, 403) or "quota" in detail.lower():
+                    sys.exit(tr("ElevenLabs: brak znaków w abonamencie albo brak dostępu ({0}): {1}", e.code, detail))
+                if e.code not in (429, 500, 502, 503, 504) or attempt == 5:
+                    sys.exit(tr("ElevenLabs: błąd {0}: {1}", e.code, detail))
+            except (urllib.error.URLError, TimeoutError) as e:
+                if attempt == 5:
+                    sys.exit(tr("ElevenLabs nie odpowiada: {0}", e))
+            time.sleep(min(60, 2 ** attempt))  # limit zapytań albo chwilowa awaria — ponów z przerwą
+
+    def voice_id(self, voice):
+        import json
+        m = re.search(r"\(([A-Za-z0-9]{20})\)\s*$", voice)
+        if m:
+            return m.group(1)
+        if re.fullmatch(r"[A-Za-z0-9]{20}", voice):
+            return voice
+        voices = json.loads(self.request("GET", "/voices")).get("voices", [])
+        for v in voices:
+            if v.get("name", "").lower() == voice.lower():
+                return v["voice_id"]
+        sys.exit(tr("Nieznany głos ElevenLabs '{0}'. Na koncie: {1}", voice, ", ".join(v.get("name", "") for v in voices)))
+
+    def speak(self, text):
+        body = {"text": text, "model_id": self.model,
+                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}}
+        if self.model in ELEVEN_LANG_MODELS:
+            body["language_code"] = "pl"
+        pcm = self.request("POST", f"/text-to-speech/{self.voice}?output_format=pcm_24000", body)
+        return np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
+
+
 def trim_silence(audio, rate, threshold=0.01):
     loud = np.flatnonzero(np.abs(audio) > threshold)
     if not len(loud):
@@ -1023,7 +1086,9 @@ def speed_up(audio, rate, factor):
 
 def clip_name(args, text):
     """Nazwa pliku z nagraną kwestią — zależy od silnika, głosu i tekstu."""
-    key = f"{args.engine}|{args.voice}|{text}".encode("utf-8")
+    model = getattr(args, "model", None) or ""
+    key = (f"{args.engine}|{args.voice}|{text}" if args.engine != "elevenlabs"
+           else f"{args.engine}|{model}|{args.voice}|{text}").encode("utf-8")
     return hashlib.sha1(key).hexdigest()[:20] + ".npy"
 
 
@@ -1031,8 +1096,9 @@ def tts(args):
     cues = read_cues(args.srt)
     if not cues:
         sys.exit(tr("Brak kwestii do przeczytania."))
-    engine = cached(("tts", args.engine, args.voice),
-                    lambda: XttsTTS(args.voice) if args.engine == "xtts" else PiperTTS(args.voice))
+    engines = {"xtts": lambda: XttsTTS(args.voice), "piper": lambda: PiperTTS(args.voice),
+               "elevenlabs": lambda: ElevenLabsTTS(args.voice, getattr(args, "model", None))}
+    engine = cached(("tts", args.engine, args.voice, getattr(args, "model", None)), engines[args.engine])
     rate = engine.rate
     # punkt kontrolny: każda wygenerowana kwestia trafia do pliku, więc przerwany lektor
     # (XTTS to nawet ponad godzina na film) po wznowieniu generuje tylko brakujące
@@ -1042,6 +1108,9 @@ def tts(args):
         ready = sum((cache / clip_name(args, text)).exists() for _, text in cues)
         if ready:
             print(tr('    wznawiam lektora: {0} z {1} kwestii już gotowych', ready, len(cues)), flush=True)
+    if args.engine == "elevenlabs":           # usługa płatna od znaku — widać, ile zużyje ten plik
+        todo = sum(len(text) for _, text in cues if not (cache and (cache / clip_name(args, text)).exists()))
+        print(tr('    ElevenLabs: {0} znaków do przeczytania', todo), flush=True)
     clips, cursor, sped = [], 0.0, 0
     for i, (start, text) in enumerate(cues):
         saved = cache / clip_name(args, text) if cache else None
@@ -1163,7 +1232,8 @@ def main():
     s = sub.add_parser("tts")
     s.add_argument("srt")
     s.add_argument("out")
-    s.add_argument("--engine", choices=["piper", "xtts"], default="piper")
+    s.add_argument("--engine", choices=["piper", "xtts", "elevenlabs"], default="piper")
+    s.add_argument("--model", help=tr('ElevenLabs: model (np. eleven_multilingual_v2, eleven_v3, eleven_flash_v2_5)'))
     s.add_argument("--voice", help=tr('Piper: nazwa głosu; XTTS: nazwa wbudowanego głosu albo plik WAV z próbką'))
     s.add_argument("--cache", help=tr('folder na gotowe kwestie — pozwala wznowić przerwane generowanie'))
     o = sub.add_parser("ocr")

@@ -229,3 +229,49 @@ def test_transcribe_info_is_per_file(tmp_path):
     t.transcribe(mkv, [], args, str(tmp_path), info=first)
     assert first.get("audio_index") == 2 and second == {}
     assert not hasattr(t, "ASR_INFO")
+
+
+def test_mux_error_on_share_is_network_error(tmp_path, monkeypatch):
+    """Nieudane składanie pliku na serwerze (błąd sieci 59) — plik do wznowienia, a nie "Błąd"."""
+    import string
+    free = next(d for d in reversed(string.ascii_uppercase) if not Path(d + ":\\").exists())
+    monkeypatch.setenv("MKV_DRIVE_MAP", f"{free}:={tmp_path}")
+    assert isinstance(t.mux_error(Path(f"{free}:\S\a.mkv"), "x"), t.NetworkError)
+    err = t.mux_error(tmp_path / "a.mkv", "x")
+    assert isinstance(err, t.FatalError) and not isinstance(err, t.NetworkError)
+
+
+def test_center_silent(tmp_path):
+    """Sztuczne 5.1 (dialogi w lewym i prawym, pusty środek) — mowy nie szukamy w samym kanale centralnym."""
+    import shutil, subprocess
+    if not shutil.which("ffmpeg"):
+        import pytest
+        pytest.skip("brak ffmpeg")
+    def make(name, center):
+        out = tmp_path / name
+        expr = "sin(440*2*PI*t)|sin(440*2*PI*t)|" + ("sin(300*2*PI*t)" if center else "0") + "|0|0|0"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"aevalsrc={expr}:d=4:s=48000",
+                        "-af", "aformat=channel_layouts=5.1(side)", "-c:a", "ac3", str(out)], check=True)
+        return out
+    assert t.center_silent(make("pusty.mkv", False), 0, start=1, length=2)
+    assert not t.center_silent(make("glos.mkv", True), 0, start=1, length=2)
+
+
+def test_elevenlabs_voice_and_cache_key(monkeypatch):
+    """ElevenLabs bez sieci: identyfikator głosu z listy w oknie, brak klucza = czytelny błąd,
+    gotowe kwestie lektora rozróżniają model (inny model = nagranie od nowa)."""
+    import argparse
+    import pytest
+    import audio_tools as a
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    with pytest.raises(SystemExit):
+        a.ElevenLabsTTS("George (JBFqnCBsd6RMkjVDRZzb)")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test")
+    assert a.ElevenLabsTTS("George (JBFqnCBsd6RMkjVDRZzb)").voice == "JBFqnCBsd6RMkjVDRZzb"
+    assert a.ElevenLabsTTS("nPczCjzI2devNBz1zQrb", "eleven_v3").model == "eleven_v3"
+    v2 = argparse.Namespace(engine="elevenlabs", voice="x", model="eleven_multilingual_v2")
+    v3 = argparse.Namespace(engine="elevenlabs", voice="x", model="eleven_v3")
+    piper = argparse.Namespace(engine="piper", voice="x")
+    assert a.clip_name(v2, "Tak.") != a.clip_name(v3, "Tak.")
+    assert a.clip_name(piper, "Tak.") == a.clip_name(argparse.Namespace(engine="piper", voice="x", model=None), "Tak.")
+    assert set(t.ELEVEN_MODELS.values()) >= {"eleven_multilingual_v2", "eleven_v3"}

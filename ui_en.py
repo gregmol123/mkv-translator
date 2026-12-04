@@ -144,6 +144,22 @@ EN = {
     '    dysk {0} nie jest podłączony — używam {1}': '    drive {0} is not connected — using {1}',
     '    udział sieciowy niedostępny ({0}) — czekam na połączenie...': '    network share unavailable ({0}) — waiting for the connection...',
     '    połączenie wróciło — kontynuuję': '    connection is back — continuing',
+    '    kanał centralny jest pusty — używam całego miksu': '    the centre channel is silent — using the full mix',
+    "Brak klucza ElevenLabs: ustaw zmienną środowiskową ELEVENLABS_API_KEY i uruchom program ponownie.":
+        "No ElevenLabs key: set the ELEVENLABS_API_KEY environment variable and restart the program.",
+    '    ElevenLabs: model {0}, głos {1}': '    ElevenLabs: model {0}, voice {1}',
+    "ElevenLabs odrzucił klucz API (401) — sprawdź ELEVENLABS_API_KEY.":
+        "ElevenLabs rejected the API key (401) — check ELEVENLABS_API_KEY.",
+    "ElevenLabs: brak znaków w abonamencie albo brak dostępu ({0}): {1}":
+        "ElevenLabs: no characters left in the plan or no access ({0}): {1}",
+    "ElevenLabs: błąd {0}: {1}": "ElevenLabs: error {0}: {1}",
+    "ElevenLabs nie odpowiada: {0}": "ElevenLabs is not responding: {0}",
+    "Nieznany głos ElevenLabs '{0}'. Na koncie: {1}": "Unknown ElevenLabs voice '{0}'. On the account: {1}",
+    '    ElevenLabs: {0} znaków do przeczytania': '    ElevenLabs: {0} characters to read',
+    'ElevenLabs: model (np. eleven_multilingual_v2, eleven_v3, eleven_flash_v2_5)':
+        'ElevenLabs: model (e.g. eleven_multilingual_v2, eleven_v3, eleven_flash_v2_5)',
+    'z --lektor elevenlabs: model ElevenLabs (np. eleven_multilingual_v2, eleven_v3)':
+        'with --lektor elevenlabs: ElevenLabs model (e.g. eleven_multilingual_v2, eleven_v3)',
     'udział sieciowy {0} niedostępny od {1} min': 'network share {0} unavailable for {1} min',
     '    błąd zapisu/odczytu w sieci ({0}) — wznowię plik po powrocie połączenia':
         '    network read/write error ({0}) — the file will be resumed once the connection is back',

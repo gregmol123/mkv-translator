@@ -296,8 +296,8 @@ class QueueApp:
         self.voice = tk.StringVar()
         self.replace_audio = tk.BooleanVar(value=False)
         ttk.Label(g, text=tr('Silnik:')).grid(row=0, column=0, sticky="w")
-        lektor_box = ttk.Combobox(g, textvariable=self.lektor, values=[tr("brak"), "Piper", "XTTS-v2"],
-                                  width=12, state="readonly")
+        lektor_box = ttk.Combobox(g, textvariable=self.lektor, values=[tr("brak"), "Piper", "XTTS-v2", *ELEVEN_MODELS],
+                                  width=26, state="readonly")
         lektor_box.grid(row=0, column=1, sticky="w", pady=2)
         lektor_box.bind("<<ComboboxSelected>>", lambda e: self.lektor_changed())
         ttk.Label(g, text=tr('Głos:')).grid(row=1, column=0, sticky="w")
@@ -609,7 +609,8 @@ class QueueApp:
             self.repair_box.configure(values=[tr(self.AUTO), *models])
 
     def lektor_changed(self):
-        voices = {"Piper": PIPER_VOICES, "XTTS-v2": XTTS_VOICES}.get(self.lektor.get(), [])
+        voices = {"Piper": PIPER_VOICES, "XTTS-v2": XTTS_VOICES}.get(self.lektor.get(),
+                                                                    ELEVEN_VOICES if self.lektor.get() in ELEVEN_MODELS else [])
         self.voice_box.configure(values=voices, state="normal" if voices else "disabled")
         self.voice.set(voices[0] if voices else "")
         self.sample_btn.configure(state="normal" if self.lektor.get() == "XTTS-v2" else "disabled")
@@ -1313,6 +1314,9 @@ class QueueApp:
         self.update_status()
         mkv = Path(self.tree.set(item, "dir")) / self.tree.set(item, "file")
         lektor = {"Piper": "piper", "XTTS-v2": "xtts"}.get(self.lektor.get())
+        tts_model = ELEVEN_MODELS.get(self.lektor.get())
+        if tts_model:
+            lektor = "elevenlabs"             # głos: gotowy z listy albo wpisany identyfikator/nazwa z konta
         try:
             backup_days = max(1, int(self.backup_days.get())) if self.backup.get() else 0
         except (tk_error(), ValueError):
@@ -1322,7 +1326,7 @@ class QueueApp:
                                   replace=not self.keep.get(),
                                   whisper=self.whisper.get(), asr=self.asr.get().lower().replace(" ", ""),
                                   separate=self.separate.get(), diarize=self.diarize.get(),
-                                  lektor=lektor,
+                                  lektor=lektor, tts_model=tts_model,
                                   voice=self.voice.get().strip() or None, replace_audio=self.replace_audio.get(),
                                   source=SOURCE_CHOICES.get(untr(self.source.get(), SOURCE_CHOICES), "auto"),
                                   target=TARGET_CHOICES.get(untr(self.target.get(), TARGET_CHOICES), "pl"),
@@ -1354,10 +1358,7 @@ class QueueApp:
             self.stop_reason = str(e)
             cancel.set()
             state = "Przerwano"
-        except FatalError as e:
-            print(tr('    BŁĄD: {0}', e))
-            state = "Błąd"
-        except OSError as e:
+        except (OSError, NetworkError) as e:
             # zanik łącza z serwerem w trakcie pliku: czekamy na udział i wznawiamy plik (najwyżej 3 razy)
             tries = self.net_retries[item] = self.net_retries.get(item, 0) + 1
             if not network_path(mkv) or tries > 3:
@@ -1367,7 +1368,7 @@ class QueueApp:
                 print(tr('    błąd zapisu/odczytu w sieci ({0}) — wznowię plik po powrocie połączenia', e))
                 try:
                     wait_for_share(mkv)
-                    time.sleep(5)
+                    time.sleep(30)                # łącze po zaniku bywa jeszcze chwilę niestabilne
                     self.modes[item] = "resume"
                     state = self.WAITING
                 except Cancelled:
@@ -1377,6 +1378,9 @@ class QueueApp:
                     self.stop_reason = str(down)
                     cancel.set()
                     state = "Przerwano"
+        except FatalError as e:
+            print(tr('    BŁĄD: {0}', e))
+            state = "Błąd"
         except Exception as e:  # nieprzewidziany błąd nie może zatrzymać kolejki
             import traceback
             print(tr('    BŁĄD: {0}: {1}', type(e).__name__, e))

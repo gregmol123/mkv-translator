@@ -9,7 +9,7 @@ Tłumaczy napisy filmów i seriali (rosyjskie, angielskie, ukraińskie) na **pol
 - **Źródła napisów:** ścieżki tekstowe w MKV/MP4 (SRT, ASS), telegazeta w plikach TS, napisy graficzne PGS (OCR, EasyOCR), osobne pliki napisów obok filmu.
 - **Brak napisów:** rozpoznawanie mowy z dźwięku — dla rosyjskiego GigaAM v3 i Whisper large-v3 naraz, dla innych języków Whisper, opcjonalnie z oddzieleniem głosu od muzyki (Demucs, BS-RoFormer) i rozpoznawaniem mówców (pyannote).
 - **Jakość:** kontrola każdego pliku (resztki języka źródłowego, zapętlenia, długość, tempo czytania), automatyczna naprawa podejrzanych kwestii drugim modelem, raport `raport_jakosci.csv`, słowniczek imion wspólny dla całego serialu.
-- **Lektor (opcjonalnie):** polska ścieżka lektora z Piper albo XTTS-v2 nałożona na przyciszony oryginał.
+- **Lektor (opcjonalnie):** polska ścieżka lektora z Piper, XTTS-v2 albo ElevenLabs (chmura, klucz w `ELEVENLABS_API_KEY`) nałożona na przyciszony oryginał.
 - **Kolejka w oknie:** wznawianie przerwanych plików, szacowany czas końca, powiadomienia (Windows, telefon przez ntfy), wybór ścieżki napisów dla pliku, pobieranie modeli Ollamy, zmiana równoległości Ollamy.
 - **Serwer:** tryb pracy ciągłej (`--watch`) i gotowy kontener dla Unraid — program na serwerze, Ollama na komputerze z kartą graficzną.
 
@@ -38,7 +38,7 @@ flowchart TD
 5. **Kontrola i naprawa.** MetricX-24 ocenia każdą kwestię bez wzorca (0 = idealnie, 25 = źle). Kwestie z wynikiem ≥ 8 i te, które zostały w języku źródłowym, poprawia drugi model. Dalej: jedna pisownia imion w całym serialu, polskie normy zapisu („…”, cudzysłowy, myślniki, godziny 14.30), czasy wyświetlania i tempo czytania (do 17 znaków na sekundę; zbyt szybkie kwestie są skracane).
 6. **Ocena pliku.** Stan „Gotowe” albo „Do sprawdzenia” i wiersz w `raport_jakosci.csv`.
 7. **Zapis.** mkvmerge dokłada polską ścieżkę jako domyślną; rozdziały, czcionki i flagi ścieżek zostają. Zanim nowy plik zastąpi oryginał, program sprawdza długość, ścieżki, rozdziały, załączniki i flagi. Opcjonalnie zostaje kopia oryginału na kilka dni.
-8. **Lektor (opcja).** Piper albo XTTS-v2 czyta polski tekst; oryginał cichnie, gdy lektor mówi.
+8. **Lektor (opcja).** Piper, XTTS-v2 albo ElevenLabs czyta polski tekst; oryginał cichnie, gdy lektor mówi.
 
 ### Które rozpoznawanie mowy jest najlepsze
 
@@ -70,6 +70,7 @@ Tłumaczenie: w ocenie MetricX na 360 kwestiach `gemma4:31b` dostała 4,81, a Mi
 | MetricX-24 XL | ocena jakości tłumaczenia bez wzorca | karta graficzna |
 | EasyOCR | odczyt napisów obrazkowych PGS | karta graficzna |
 | Piper / XTTS-v2 | opcjonalny lektor | karta graficzna |
+| ElevenLabs (Multilingual v2, v3, Flash/Turbo v2.5) | opcjonalny lektor | chmura — zużywa znaki z abonamentu ElevenLabs |
 | ffmpeg / ffprobe | odczyt ścieżek, dźwięk, miks lektora | narzędzie |
 | mkvmerge (MKVToolNix) | składanie gotowego MKV | narzędzie |
 

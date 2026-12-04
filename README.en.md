@@ -11,7 +11,7 @@ The program window and messages are available in Polish and English (language sw
 - **Subtitle sources:** text tracks in MKV/MP4 (SRT, ASS), teletext in TS files, PGS image subtitles (OCR with EasyOCR), separate subtitle files next to the video.
 - **No subtitles:** speech recognition from the audio — GigaAM v3 and Whisper large-v3 together for Russian, Whisper for other languages, optionally with voice separation (Demucs, BS-RoFormer) and speaker detection (pyannote).
 - **Quality:** reference-free scoring of every line (MetricX-24), automatic repair of weak lines with a second model, a check of every file (leftover source language, loops, length, reading speed), `raport_jakosci.csv` report, a name glossary shared by the whole series.
-- **Voice-over (optional):** a Polish voice track from Piper or XTTS-v2 laid over the ducked original.
+- **Voice-over (optional):** a Polish voice track from Piper, XTTS-v2 or ElevenLabs (cloud, key in `ELEVENLABS_API_KEY`) laid over the ducked original.
 - **Queue window:** resume of interrupted files, estimated finish time, notifications (Windows, phone via ntfy), subtitle track choice per file, Ollama model download, Ollama parallelism setting.
 - **Server:** continuous mode (`--watch`) and a ready container for Unraid — the program runs on the server, Ollama on the PC with the graphics card.
 
@@ -40,7 +40,7 @@ flowchart TD
 5. **Checks and repair.** MetricX-24 scores every line without a reference (0 = perfect, 25 = bad). Lines scoring 8 or more, and lines left in the source language, are fixed by a second model. Then: one spelling of names across the series, Polish typesetting rules (“…”, „quotes”, dialogue dashes, times written 14.30), display times and reading speed (up to 17 characters per second; lines that are too fast get shortened).
 6. **File verdict.** “Done” or “Needs review”, and a row in `raport_jakosci.csv`.
 7. **Writing.** mkvmerge adds the Polish track as the default one; chapters, fonts and track flags stay. Before the new file replaces the original, the program checks its length, tracks, chapters, attachments and flags. Optionally a copy of the original is kept for a few days.
-8. **Voice-over (option).** Piper or XTTS-v2 reads the Polish text; the original goes quieter while the voice speaks.
+8. **Voice-over (option).** Piper, XTTS-v2 or ElevenLabs reads the Polish text; the original goes quieter while the voice speaks.
 
 ### Which speech recognition is best
 
@@ -72,6 +72,7 @@ Translation: in a MetricX test on 360 lines `gemma4:31b` scored 4.81 and MiLMMT-
 | MetricX-24 XL | reference-free translation quality score | graphics card |
 | EasyOCR | reading PGS image subtitles | graphics card |
 | Piper / XTTS-v2 | optional voice-over | graphics card |
+| ElevenLabs (Multilingual v2, v3, Flash/Turbo v2.5) | optional voice-over | cloud — uses characters from your ElevenLabs plan |
 | ffmpeg / ffprobe | reading tracks, audio, voice-over mix | tool |
 | mkvmerge (MKVToolNix) | building the finished MKV | tool |
 
