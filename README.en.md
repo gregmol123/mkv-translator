@@ -11,7 +11,7 @@ The program window and messages are available in Polish and English (language sw
 - **Subtitle sources:** text tracks in MKV/MP4 (SRT, ASS), teletext in TS files, PGS image subtitles (OCR with EasyOCR), separate subtitle files next to the video.
 - **No subtitles:** speech recognition from the audio — GigaAM v3 and Whisper large-v3 together for Russian, Whisper for other languages, optionally with voice separation (Demucs, BS-RoFormer) and speaker detection (pyannote).
 - **Quality:** reference-free scoring of every line (MetricX-24), automatic repair of weak lines with a second model, a check of every file (leftover source language, loops, length, reading speed), `raport_jakosci.csv` report, a name glossary shared by the whole series.
-- **Voice-over (optional):** a Polish voice track from Piper, XTTS-v2 or ElevenLabs (cloud, key in `ELEVENLABS_API_KEY`) laid over the ducked original.
+- **Voice-over (optional):** a Polish voice track from Piper, XTTS-v2 or ElevenLabs (cloud, key in `ELEVENLABS_API_KEY`) laid over the ducked original; the “Listen” button plays a short sample of the chosen voice.
 - **Queue window:** resume of interrupted files, estimated finish time, notifications (Windows, phone via ntfy), subtitle track choice per file, Ollama model download, Ollama parallelism setting.
 - **Server:** continuous mode (`--watch`) and a ready container for Unraid — the program runs on the server, Ollama on the PC with the graphics card.
 

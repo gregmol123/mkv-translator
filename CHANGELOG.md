@@ -4,6 +4,12 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.14] — 2026-12-14
+
+### Dodane
+
+- Przycisk „Odsłuchaj” w ustawieniach lektora: krótka próbka wybranego silnika i głosu (Piper, XTTS-v2, ElevenLabs) bez tłumaczenia całego filmu. Przy ElevenLabs próbka zużywa kilkadziesiąt znaków z abonamentu.
+
 ## [1.13] — 2026-12-04
 
 ### Dodane

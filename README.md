@@ -9,7 +9,7 @@ Tłumaczy napisy filmów i seriali (rosyjskie, angielskie, ukraińskie) na **pol
 - **Źródła napisów:** ścieżki tekstowe w MKV/MP4 (SRT, ASS), telegazeta w plikach TS, napisy graficzne PGS (OCR, EasyOCR), osobne pliki napisów obok filmu.
 - **Brak napisów:** rozpoznawanie mowy z dźwięku — dla rosyjskiego GigaAM v3 i Whisper large-v3 naraz, dla innych języków Whisper, opcjonalnie z oddzieleniem głosu od muzyki (Demucs, BS-RoFormer) i rozpoznawaniem mówców (pyannote).
 - **Jakość:** kontrola każdego pliku (resztki języka źródłowego, zapętlenia, długość, tempo czytania), automatyczna naprawa podejrzanych kwestii drugim modelem, raport `raport_jakosci.csv`, słowniczek imion wspólny dla całego serialu.
-- **Lektor (opcjonalnie):** polska ścieżka lektora z Piper, XTTS-v2 albo ElevenLabs (chmura, klucz w `ELEVENLABS_API_KEY`) nałożona na przyciszony oryginał.
+- **Lektor (opcjonalnie):** polska ścieżka lektora z Piper, XTTS-v2 albo ElevenLabs (chmura, klucz w `ELEVENLABS_API_KEY`) nałożona na przyciszony oryginał; przycisk „Odsłuchaj” odtwarza krótką próbkę wybranego głosu.
 - **Kolejka w oknie:** wznawianie przerwanych plików, szacowany czas końca, powiadomienia (Windows, telefon przez ntfy), wybór ścieżki napisów dla pliku, pobieranie modeli Ollamy, zmiana równoległości Ollamy.
 - **Serwer:** tryb pracy ciągłej (`--watch`) i gotowy kontener dla Unraid — program na serwerze, Ollama na komputerze z kartą graficzną.
 

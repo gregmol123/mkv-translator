@@ -305,6 +305,8 @@ class QueueApp:
         self.voice_box.grid(row=1, column=1, sticky="ew", pady=2)
         self.sample_btn = ttk.Button(g, text=tr('Próbka głosu...'), command=self.pick_sample, state="disabled")
         self.sample_btn.grid(row=2, column=1, sticky="w", pady=2)
+        self.listen_btn = ttk.Button(g, text=tr('Odsłuchaj'), command=self.listen_voice, state="disabled")
+        self.listen_btn.grid(row=2, column=1, sticky="e", pady=2)
         check(g, 3, tr('usuń oryginalne audio'), self.replace_audio)
 
         g = group(tr('Po zakończeniu kolejki'))
@@ -614,6 +616,45 @@ class QueueApp:
         self.voice_box.configure(values=voices, state="normal" if voices else "disabled")
         self.voice.set(voices[0] if voices else "")
         self.sample_btn.configure(state="normal" if self.lektor.get() == "XTTS-v2" else "disabled")
+        self.listen_btn.configure(state="normal" if voices else "disabled")
+
+    def listen_voice(self):
+        """Krótka próbka wybranego lektora (ElevenLabs zużywa na nią kilkadziesiąt znaków z abonamentu)."""
+        name, voice = self.lektor.get(), self.voice.get().strip()
+        engine = {"Piper": "piper", "XTTS-v2": "xtts"}.get(name) or ("elevenlabs" if name in ELEVEN_MODELS else None)
+        if not engine:
+            return
+        self.listen_btn.configure(state="disabled")
+        print("\n" + tr('Odsłuchanie lektora: {0}, {1}...', name, voice or tr('domyślny głos')))
+
+        def run():
+            import tempfile, winsound
+            folder = Path(tempfile.mkdtemp(prefix="lektor_"))
+            srt, wav = folder / "probka.srt", folder / "probka.wav"
+            srt.write_text("1\n00:00:00,000 --> 00:00:05,000\nDzień dobry. Tak będzie brzmiał lektor w tym filmie.\n",
+                           encoding="utf-8")
+            try:
+                cmd, env = helper_command()
+                cmd += ["tts", str(srt), str(wav), "--engine", engine]
+                if voice:
+                    cmd += ["--voice", voice]
+                if engine == "elevenlabs":
+                    cmd += ["--model", ELEVEN_MODELS[name]]
+                res = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if res.returncode == 0 and wav.exists():
+                    winsound.PlaySound(str(wav), winsound.SND_FILENAME)
+                else:
+                    lines = [l for l in (res.stderr + res.stdout).splitlines() if l.strip()]
+                    print(tr('Odsłuchanie nie powiodło się: {0}', lines[-1] if lines else res.returncode))
+            except Exception as e:
+                print(tr('Odsłuchanie nie powiodło się: {0}', e))
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+                self.root.after(0, lambda: self.listen_btn.configure(
+                    state="normal" if self.voice_box.cget("state") != "disabled" else "disabled"))
+
+        threading.Thread(target=run, daemon=True).start()
 
     def pick_sample(self):
         from tkinter import filedialog
