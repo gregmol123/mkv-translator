@@ -13,6 +13,8 @@ translate_mkv.py  ──(JSON przez stdin/stdout)──>  audio_tools.py serve  
 | Plik | Co robi |
 |---|---|
 | `translate_mkv.py` | Cały program główny: okno kolejki (tkinter), wiersz poleceń, tłumaczenie, kontrola jakości, składanie MKV, tryb serwera. Tylko biblioteka standardowa Pythona. |
+| `subtitles.py` | Kwestie SRT: odczyt i zapis, łamanie linii, czasy, tempo czytania. Bez zależności od reszty programu; `translate_mkv` importuje z niego wszystkie nazwy. |
+| `przebiegi.jsonl` | Konfiguracja każdego przebiegu (wersja, modele, opcje, zmienne `MKV_*` bez kluczy), wynik i czas — jeden wiersz JSON na plik. |
 | `audio_tools.py` | Narzędzia wymagające karty graficznej, uruchamiane w środowisku `audio_env`: rozpoznawanie mowy, wykrywanie języka mowy, separacja głosu, OCR napisów PGS, lektor. |
 | `ui_en.py` | Angielskie teksty okna i komunikatów. Kluczem jest polski tekst z kodu. |
 | `unraid/` | Kontener Docker dla serwera Unraid: tylko ffmpeg i Python, tłumaczy zdalna Ollama. |

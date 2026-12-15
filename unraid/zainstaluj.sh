@@ -3,6 +3,11 @@
 # Uruchom w terminalu Unraid, np.:  bash /mnt/user/appdata/mkv-translator/zainstaluj.sh
 set -e
 DIR="$(dirname "$(readlink -f "$0")")"        # folder, w którym leży ten skrypt (zwykle appdata/mkv-translator)
+if [ ! -f "$DIR/ustawienia.sh" ]; then          # pierwsza instalacja: własne ustawienia z przykładu
+    cp "$DIR/ustawienia.przyklad.sh" "$DIR/ustawienia.sh"
+    echo "Utworzono $DIR/ustawienia.sh — wpisz adres Ollamy i foldery, potem uruchom ten skrypt ponownie."
+    exit 1
+fi
 source "$DIR/ustawienia.sh"
 
 echo "== budowanie obrazu (pierwszy raz kilka minut)"

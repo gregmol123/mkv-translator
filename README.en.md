@@ -13,7 +13,7 @@ The program window and messages are available in Polish and English (language sw
 - **Quality:** reference-free scoring of every line (MetricX-24), automatic repair of weak lines with a second model, a check of every file (leftover source language, loops, length, reading speed), `raport_jakosci.csv` report, a name glossary shared by the whole series.
 - **Voice-over (optional):** a Polish voice track from Piper, XTTS-v2 or ElevenLabs (cloud, key in `ELEVENLABS_API_KEY`) laid over the ducked original; the “Listen” button plays a short sample of the chosen voice.
 - **Queue window:** resume of interrupted files, estimated finish time, notifications (Windows, phone via ntfy), subtitle track choice per file, Ollama model download, Ollama parallelism setting.
-- **Server:** continuous mode (`--watch`) and a ready container for Unraid — the program runs on the server, Ollama on the PC with the graphics card.
+- **Server:** continuous mode (`--watch`) and a ready container for Unraid — the program runs on the server, Ollama on the PC with the graphics card. A file must stay unchanged for 10 min (`--settle`), a folder with a `.notranslate` file is skipped with its subfolders, and after each pass the Plex library is refreshed (`PLEX_URL`, `PLEX_TOKEN`, optional `MKV_PLEX_PATH_MAP`). The new subtitle track is named "Polski (AI)" (`MKV_AI_MARK=0` for plain "Polski").
 
 ## How it works
 
@@ -55,6 +55,8 @@ Measured on 6 Russian episodes with reference subtitles; share of wrongly recogn
 | GigaAM v3 + Demucs | 13.1% |
 | Parakeet, Silero VAD v6, BS-RoFormer | no gain |
 
+GigaAM v4 (choose “GigaAM-v4” or “GigaAM-v4+Whisper”): in a separate test on 3 episodes with difficult audio, v4 with Demucs scored 25.0% WER against 24.3% for GigaAM v3 + Whisper, but ran more than 2× faster (54 s against 176 s). The default stays unchanged.
+
 Translation: in a MetricX test on 360 lines `gemma4:31b` scored 4.81 and MiLMMT-46-12B 4.58 (better), but without context, glossary and summary — the default model stays unchanged. Reports: [`reports/`](reports) folder (in Polish).
 
 ### Models and tools
@@ -62,17 +64,21 @@ Translation: in a MetricX test on 360 lines `gemma4:31b` scored 4.81 and MiLMMT-
 | Name | Used for | Runs on |
 |---|---|---|
 | `gemma4:31b` | main translator; also the episode summary and choosing the better speech version | Ollama |
-| `translategemma:27b` | repairing weak lines (can be changed in the settings) | Ollama |
+| `translategemma:27b` | optional repair model (by default the main model repairs weak lines) | Ollama |
 | GigaAM v3 e2e-RNNT | Russian speech recognition, with punctuation | graphics card |
+| GigaAM v4 e2e-RNNT (option) | faster Russian speech recognition | graphics card |
 | Whisper large-v3 (faster-whisper) | speech recognition in any language | graphics card |
 | Silero VAD | finding speech, cutting at pauses | graphics card |
 | Demucs / BS-RoFormer | optional separation of voice from music | graphics card |
 | Qwen3-ForcedAligner | exact word timings | graphics card |
 | pyannote community-1 | option: who speaks (dialogue dashes, gender) | graphics card |
 | MetricX-24 XL | reference-free translation quality score | graphics card |
+| 5.1 voice-over | when the original is 5.1/7.1, the voice-over track is 5.1 (E-AC-3 640 kb/s): voice in the centre channel, other channels ducked while it speaks; the track name gives the engine, e.g. "Polski lektor (VoxCPM2, 5.1)"; lines too long to read are shortened by the model (subtitles stay complete) | — |
+| VoxCPM2 (optional) | local voice-over: voice described in words or cloned from a WAV sample; Whisper checks every clip and re-records it when it does not match the subtitle; about 5 GB, about 8 GB VRAM, Apache-2.0 | graphics card |
+| CometKiwi (optional) | second score when choosing between versions of a line; needs the CC BY-NC-SA licence accepted on huggingface.co and HF_TOKEN | graphics card |
 | EasyOCR | reading PGS image subtitles | graphics card |
 | Piper / XTTS-v2 | optional voice-over | graphics card |
-| ElevenLabs (Multilingual v2, v3, Flash/Turbo v2.5) | optional voice-over | cloud — uses characters from your ElevenLabs plan |
+| ElevenLabs (v4, Multilingual v2, v3, Flash/Turbo v2.5) | optional voice-over; 4 lines at once (`MKV_ELEVEN_PARALLEL`), the file cost in credits before start and a stop when too few are left | cloud — uses characters from your ElevenLabs plan |
 | ffmpeg / ffprobe | reading tracks, audio, voice-over mix | tool |
 | mkvmerge (MKVToolNix) | building the finished MKV | tool |
 
@@ -107,13 +113,15 @@ python translate_mkv.py --check
 
 All options: `python translate_mkv.py --help`. Tests: `python -m pytest tests`.
 
+A separate Ollama just for the program: set `OLLAMA_URL=http://127.0.0.1:11435` (any port other than 11434). The program starts `ollama serve` on it with a fixed context (`MKV_NUM_CTX`, default 8192), so other programs using the main Ollama do not slow translation down or swap its models.
+
 ## Speaker detection (optional)
 
 The “detect speakers” option (`--diarize`) uses `pyannote/speaker-diarization-community-1`, which requires accepting its terms on Hugging Face. Create an account, accept the terms on the model page, create a read token and save it as the user environment variable `HF_TOKEN`. Without the token the program skips this step.
 
 ## Unraid
 
-`unraid/` folder: `python tools/make_unraid.py` copies the current program into it. Copy the folder to the server, set the Ollama address and folders in `ustawienia.sh`, then in the Unraid terminal:
+`unraid/` folder: `python tools/make_unraid.py` copies the current program into it. Copy the folder to the server, run `zainstaluj.sh` once — it creates `ustawienia.sh` from the example `ustawienia.przyklad.sh`; set the Ollama address and folders there, then in the Unraid terminal:
 
 ```bash
 bash /mnt/user/system/mkv-translator/zainstaluj.sh

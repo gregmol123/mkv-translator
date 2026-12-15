@@ -4,6 +4,31 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.15] — 2026-12-15
+
+### Dodane
+
+- Lepsze tłumaczenie: dla słabych kwestii model proponuje kilka wersji, a MetricX wybiera najlepszą, którą dodatkowo zatwierdza druga metryka (CometKiwi). Program sprawdza rodzaj w 1. osobie (zrobiłem/zrobiłam) według płci mówcy. Karty postaci (płeć, „ty”/„Pan”) i streszczenia poprzednich odcinków trafiają do polecenia dla modelu.
+- Skracanie każdej kwestii szybszej niż 20 znaków na sekundę (z zachowaniem kursywy i myślników dialogowych); plik z ok. 10% wciąż za szybkich kwestii dostaje „Do sprawdzenia”.
+- Lektor: lokalny VoxCPM2 z kontrolą nagranych klipów przez rozpoznawanie mowy; tekst lektora skracany przez model; przy dźwięku 5.1 lektor idzie w kanale centralnym (E-AC-3), a ścieżka ma czytelną etykietę. ElevenLabs: model v4, kilka zapytań naraz i szacunek kosztu przed startem.
+- Tryb fazowy: rozpoznawanie mowy dla kilku plików, potem tłumaczenie; składanie MKV w tle. Modele audio i MetricX zostają w pamięci między plikami (wczytanie rozpoznawania mowy 41 s → 11 s).
+- Tryb obserwowania folderu: zwłoka przed nowym plikiem, plik `.nie_tlumacz` wykluczający folder, odświeżenie biblioteki Plex, ścieżka „Polski (AI)”.
+- Ustawienia per serial i edytor słowniczka w programie, okno „Pokrycie biblioteki”, polecenie „Ponów wszystkie z tą przyczyną błędu”; przyczyna błędu widoczna po zaznaczeniu pliku.
+- Plik uwag i „Otwórz w Subtitle Edit” dla plików „Do sprawdzenia”.
+- Znacznik czasu na każdym wierszu dziennika, czas trwania etapów, pasek etapu z czasem od ostatniego komunikatu, osobne ETA dla plików ze słuchu, powiadomienie o pliku stojącym ponad 45 minut.
+- Opcja „uruchamiaj z Windows”, autostart bez okna „Przerwano”, blokada uśpienia komputera w trakcie kolejki.
+- Zapis konfiguracji każdego przebiegu (wersja, modele, opcje, wynik) w `przebiegi.jsonl`.
+
+### Poprawione
+
+- Chwilowe awarie karty graficznej (reset sterownika, brak pamięci), za długa odpowiedź Ollamy i zerwane połączenie przy pobieraniu modelu: program restartuje proces audio i ponawia plik zamiast zatrzymywać kolejkę. Zawieszony etap jest wykrywany i ponawiany.
+- Brak pakietu w środowisku audio zatrzymuje kolejkę od razu, zamiast oznaczać „Błędem” plik po pliku. Plik przeniesiony albo usunięty, a wciąż w kolejce, dostaje czytelny komunikat.
+- Naprawa kwestii działa równolegle i jest przyjmowana tylko wtedy, gdy ocena jakości się poprawi; raport pokazuje „QE: brak”, gdy ocena nie zadziałała.
+- Bezpieczniejszy `kolejka.json`: kopia uszkodzonego pliku, brak nadpisania pustą kolejką, kopie `.bak`.
+- Punkt kontrolny jest kasowany dopiero po zapisie napisów; „Ponów” korzysta z zapamiętanego rozpoznania mowy.
+- Lektor wchodzi 0,5–0,7 s po kwestii, przyspiesza najwyżej ok. 1,15× i ma głośność według EBU R128.
+- Stałe okno kontekstu Ollamy, obsługa osobnej instancji (port) i ostrzeżenie, gdy model nie mieści się w karcie.
+
 ## [1.14] — 2026-12-14
 
 ### Dodane

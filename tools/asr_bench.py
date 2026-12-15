@@ -46,6 +46,14 @@ CONFIGS = {                                  # nazwa -> (silnik, oddzielanie gł
     "whisper-batch": ("whisper", False, ["--whisper-batch", "16"]),
     "parakeet": ("parakeet", False, []),
     "parakeet+demucs": ("parakeet", True, []),
+    # N9: GigaAM-v4 i Multilingual-v2 (onnx-asr >= 0.13), na miksie i na głosie z Demucsa; czasy z własnych
+    # znaczników słów modelu (bez --align)
+    "gigaam4": ("gigaam", False, ["--gigaam-model", "gigaam-v4-e2e-rnnt"]),
+    "gigaam4+demucs": ("gigaam", True, ["--gigaam-model", "gigaam-v4-e2e-rnnt"]),
+    "gigaam4-rnnt+demucs": ("gigaam", True, ["--gigaam-model", "gigaam-v4-rnnt"]),
+    "gigaam4+demucs+align": ("gigaam", True, ["--gigaam-model", "gigaam-v4-e2e-rnnt", "--align"]),
+    "gigaam-mm2": ("gigaam", False, ["--gigaam-model", "gigaam-multilingual-v2-e2e-rnnt"]),
+    "gigaam-mm2+demucs": ("gigaam", True, ["--gigaam-model", "gigaam-multilingual-v2-e2e-rnnt"]),
 }
 
 
@@ -109,15 +117,18 @@ def score(ref, hyp):
     ref_words, hyp_words = norm(" ".join(x[2] for x in ref)).split(), norm(" ".join(x[2] for x in hyp)).split()
     ref_chars, hyp_chars = " ".join(ref_words), " ".join(hyp_words)
     starts = [r[0] for r in ref]
-    shifts, ghosts = [], 0
+    shifts, signed, ghosts = [], [], 0
     for a, b, _ in hyp:
         if not any(ra - 1 <= b and a <= rb + 1 for ra, rb, _ in ref):
             ghosts += 1
         elif starts:
-            shifts.append(min(abs(a - s) for s in starts))
+            near = min(starts, key=lambda s: abs(a - s))
+            shifts.append(abs(a - near))
+            signed.append(a - near)           # X14: > 0 — kwestia zaczyna się po wzorcu (stałe opóźnienie)
     return {"wer": edit_distance(ref_words, hyp_words) / max(1, len(ref_words)),
             "cer": edit_distance(ref_chars, hyp_chars) / max(1, len(ref_chars)),
             "shift_ms": round(1000 * float(np.median(shifts))) if shifts else None,
+            "bias_ms": round(1000 * float(np.median(signed))) if signed else None,
             "ghosts": ghosts, "ref_cues": len(ref), "hyp_cues": len(hyp), "ref_words": len(ref_words),
             # kwestie łamiące normy napisów (B4): za długie (>84 zn. albo >7 s) i za szybkie do czytania (>20 zn./s)
             "too_long": sum(len(x) > 84 or b - a > 7.05 for a, b, x in hyp),
@@ -178,7 +189,7 @@ def main():
                     row = {"film": short_name(film.name), "start": start, "config": name, "seconds": round(took, 1), **score(ref, hyp)}
                     results.append(row)
                     print(f"{short_name(film.name)[:40]:40} @{start:>5}s {name:15} WER {row['wer']:.1%}  CER {row['cer']:.1%}  "
-                          f"przesunięcie {row['shift_ms']} ms  widma {row['ghosts']}  za długie {row['too_long']}  "
+                          f"przesunięcie {row['shift_ms']} ms (znak {row['bias_ms'] or 0:+d})  widma {row['ghosts']}  za długie {row['too_long']}  "
                           f"za szybkie {row['too_fast']}  ({took:.0f} s)", flush=True)
     t.stop_helper()
     if not results:
@@ -189,8 +200,8 @@ def main():
     (out_dir / f"asr_bench {stamp}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     lines = [f"# Pomiar rozpoznawania mowy {stamp}", "",
              f"Fragmenty: {args.clips} × {args.length} s z każdego filmu; wzorzec: rosyjskie napisy z pliku.", "",
-             "| Ustawienie | WER | CER | Przesunięcie (ms) | Widma | Za długie | Za szybkie | Czas (s) |",
-             "|---|---|---|---|---|---|---|---|"]
+             "| Ustawienie | WER | CER | Przesunięcie (ms) | Ze znakiem (ms) | Widma | Za długie | Za szybkie | Czas (s) |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for name in configs:
         rows = [r for r in results if r["config"] == name]
         if not rows:
@@ -199,7 +210,9 @@ def main():
         wer = sum(r["wer"] * r["ref_words"] for r in rows) / max(1, words)
         cer = sum(r["cer"] * r["ref_words"] for r in rows) / max(1, words)
         shifts = [r["shift_ms"] for r in rows if r["shift_ms"] is not None]
+        bias = [r["bias_ms"] for r in rows if r.get("bias_ms") is not None]
         lines.append(f"| {name} | {wer:.1%} | {cer:.1%} | {int(np.median(shifts)) if shifts else '–'} | "
+                     f"{int(np.median(bias)) if bias else '–'} | "
                      f"{sum(r['ghosts'] for r in rows)} | {sum(r.get('too_long', 0) for r in rows)} | "
                      f"{sum(r.get('too_fast', 0) for r in rows)} | {sum(r['seconds'] for r in rows):.0f} |")
     lines += ["", "| Film | Od (s) | Ustawienie | WER | CER | Przesunięcie | Widma |", "|---|---|---|---|---|---|---|"]

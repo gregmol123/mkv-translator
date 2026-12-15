@@ -10,6 +10,7 @@
 """
 import argparse
 import importlib
+import threading
 import time
 import traceback
 import hashlib
@@ -42,8 +43,10 @@ WHISPER_MODEL = "large-v3"
 XTTS_MODEL = "tts_models/multilingual/multi-dataset/xtts_v2"
 PIPER_VOICE = "pl_PL-darkman-medium"
 XTTS_VOICE = "Damien Black"
-MAX_SPEEDUP = 1.4        # o ile najwyżej przyspieszyć kwestię, która nie mieści się w czasie
-LAG_SPEEDUP = 1.8        # ...a o ile, gdy lektor jest już spóźniony względem napisów
+# konwencja polskiego lektora: wchodzi chwilę po oryginale i nie brzmi na przyspieszonego
+LEKTOR_DELAY = 0.6       # s — o tyle lektor wchodzi po początku kwestii (oryginał zdąży się zacząć)
+MAX_SPEEDUP = 1.15       # o ile najwyżej przyspieszyć kwestię, która nie mieści się w czasie
+LAG_SPEEDUP = 1.15       # ...także gdy lektor jest już spóźniony (wcześniej 1,8× — wyraźnie „przewijany” głos)
 # podział na kwestie wg norm Netflix PL (B4)
 MAX_CUE_CHARS = 84      # dwie linie po 42 znaki
 MAX_CUE_SECONDS = 7.0
@@ -85,12 +88,107 @@ def log_error(stage):
 
 _models = {}   # wczytane modele; w trybie "serve" zostają w pamięci między kolejnymi plikami
 END_MARK = "\x1eKONIEC"                       # w trybie "serve": koniec polecenia, dalej kod wyniku i opis błędu
+# X3: strażnik etapów — program nadrzędny dostaje znacznik etapu z limitem czasu i co minutę sygnał życia
+STAGE_MARK, LIFE_MARK = "\x1eETAP", "\x1eZYJE"
+LOAD_LIMIT = 600                              # s — wczytanie jednego modelu (z dysku, bez pobierania)
+LIFE_EVERY = 60
+_marks = {"on": False}                        # znaczniki tylko w trybie "serve" (czyta je translate_mkv.py)
+
+
+def stage(limit, name=""):
+    """Początek etapu z własnym limitem ciszy (s); 0 = limit domyślny programu nadrzędnego."""
+    if _marks["on"]:
+        print(f"\n{STAGE_MARK} {int(limit)} {name}", flush=True)
+
+
+_parked = {}   # X4: modele odłożone z karty do RAM na czas tłumaczenia (wracają na kartę w kilka sekund)
+PARK_MIN_FREE_GB = 8                          # tyle RAM musi zostać wolne po odłożeniu modelu, inaczej jest zwalniany
+
+
+def free_ram_gb():
+    try:
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        st = Status()
+        st.dwLength = ctypes.sizeof(Status)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+        return st.ullAvailPhys / 1e9
+    except Exception:
+        try:
+            return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1e9
+        except (ValueError, OSError, AttributeError):
+            return 0.0
+
+
+def _movable(obj):
+    """Części modelu, które da się przenieść między kartą a RAM: moduły PyTorch, potoki pyannote, Whisper
+    (CTranslate2). Zwraca listę albo None (np. sesje ONNX — te są zwalniane i wczytywane od nowa)."""
+    try:
+        import torch
+    except ImportError:
+        return None
+    if isinstance(obj, (tuple, list)):
+        parts = [p for o in obj for p in (_movable(o) or [])]
+        return parts or None
+    if isinstance(obj, torch.nn.Module) or type(obj).__module__.startswith("pyannote") and hasattr(obj, "to"):
+        return [obj]
+    inner = getattr(obj, "model", None)
+    if inner is not None and hasattr(inner, "unload_model") and hasattr(inner, "load_model"):
+        return [inner]                        # faster-whisper: ctranslate2.models.Whisper
+    if inner is not None and hasattr(getattr(inner, "model", None), "unload_model"):
+        return [inner.model]                  # BatchedInferencePipeline -> WhisperModel -> Whisper
+    if isinstance(inner, torch.nn.Module):
+        return [inner]                        # opakowanie z modułem w środku (np. Qwen3ForcedAligner)
+    return None
+
+
+def _move(part, device):
+    import torch
+    if hasattr(part, "unload_model"):
+        loaded = getattr(part, "model_is_loaded", None)
+        if device == "cpu" and loaded is not False:
+            part.unload_model(to_cpu=True)
+        elif device != "cpu" and loaded is not True:
+            part.load_model()
+    else:
+        part.to(torch.device(device))
+
+
+def _size_gb(parts):
+    total = 0
+    for p in parts:
+        if hasattr(p, "parameters"):
+            total += sum(t.numel() * t.element_size() for t in p.parameters())
+        else:
+            total += 3e9                       # Whisper large-v3 w float16 — szacunek
+    return total / 1e9
 
 
 def cached(key, load):
     """Model z pamięci albo wczytany po raz pierwszy (load() wypisuje, że wczytuje)."""
+    if key not in _models and key in _parked:     # X4: odłożony do RAM — wraca na kartę zamiast wczytywania z dysku
+        obj, parts = _parked.pop(key)
+        try:
+            stage(LOAD_LIMIT, str(key[0]))
+            for part in parts:
+                _move(part, "cuda")
+            _models[key] = obj
+        except Exception:
+            log_error(f"przywrócenie {key[0]} z RAM")
+        finally:
+            stage(0)
     if key not in _models:
-        _models[key] = load()
+        stage(LOAD_LIMIT, str(key[0]) if isinstance(key, tuple) else str(key))
+        try:
+            _models[key] = load()
+        finally:
+            stage(0)
     return _models[key]
 
 
@@ -302,6 +400,19 @@ class Word:
 
 
 PARAKEET_MODEL = "nemo-parakeet-tdt-0.6b-v3"   # onnx-asr; rosyjski, angielski, ukraiński i inne
+# X14: GigaAM-v4 podaje czasy słów stale ok. 0,2 s za późno (pomiar 15.12 na 3×240 s: +195…+267 ms, v3: +40…+131,
+# aligner: ok. +95); stała poprawka daje dokładność alignera bez jego kosztu. MKV_GIGAAM_SHIFT_MS nadpisuje.
+GIGAAM_SHIFT = {"gigaam-v4-e2e-rnnt": 0.15, "gigaam-v4-rnnt": 0.15, "gigaam-v4-e2e-ctc": 0.15, "gigaam-v4-ctc": 0.15}
+
+
+def gigaam_shift(name):
+    value = os.environ.get("MKV_GIGAAM_SHIFT_MS")
+    try:
+        return float(value) / 1000 if value not in (None, "") else GIGAAM_SHIFT.get(name, 0.0)
+    except ValueError:
+        return GIGAAM_SHIFT.get(name, 0.0)
+
+
 GIGAAM_MODEL = "gigaam-v3-e2e-rnnt"          # z interpunkcją i wielkimi literami — lepsze wejście dla tłumacza
 
 
@@ -332,11 +443,13 @@ def gigaam_cues(audio, device, name=GIGAAM_MODEL, silence_ms=VAD_SILENCE_MS, max
     segments = model.with_vad(vad, threshold=0.25, min_silence_duration_ms=silence_ms, speech_pad_ms=150,
                               max_speech_duration_s=max_s).with_timestamps().recognize(audio, sample_rate=16000)
     total = len(audio) / 16000
+    shift = gigaam_shift(name)
     cues = []
     for seg in segments:
         words = []
         logprobs = seg.logprobs or []
-        for n, (token, at) in enumerate(zip(seg.tokens or [], seg.timestamps or [])):
+        stamps = [max(0.0, at - shift) for at in (seg.timestamps or [])]
+        for n, (token, at) in enumerate(zip(seg.tokens or [], stamps)):
             if token.startswith(" ") or not words:
                 words.append(Word(token, seg.start + at, seg.end))
                 words[-1].logprobs = []
@@ -873,6 +986,8 @@ def clean_for_speech(lines):
 PIPER_VOICES = ["pl_PL-darkman-medium", "pl_PL-gosia-medium", "pl_PL-mc_speech-medium"]
 GIGAAM_FILES = ["config.json", "v3_e2e_rnnt_encoder.onnx", "v3_e2e_rnnt_decoder.onnx", "v3_e2e_rnnt_joint.onnx",
                 "v3_e2e_rnnt_vocab.txt"]
+GIGAAM_V4_FILES = ["config.json", "v4_rnnt_e2e_encoder.onnx", "v4_rnnt_e2e_decoder.onnx", "v4_rnnt_e2e_joint.onnx",
+                   "v4_rnnt_e2e_vocab.txt"]
 
 
 def piper_model(voice):
@@ -924,8 +1039,16 @@ def check(args):
         missing = [f for f in GIGAAM_FILES if not (folder / f).exists()]
         if missing:
             raise FileNotFoundError(tr("brak plików: {0}", ", ".join(missing)))
+        v4 = Path(snapshot_download("istupakov/gigaam-v4-onnx", allow_patterns=GIGAAM_V4_FILES))
+        missing = [f for f in GIGAAM_V4_FILES if not (v4 / f).exists()]
+        if missing:
+            raise FileNotFoundError(tr("brak plików: {0}", ", ".join(missing)))
         import onnx_asr
         onnx_asr.load_vad("silero", providers=["CPUExecutionProvider"])
+
+    def comet_kiwi():                         # X8: model z dostępem po akceptacji licencji na huggingface.co
+        from comet import download_model
+        download_model(KIWI_MODEL)
 
     def demucs():
         from demucs.pretrained import get_model
@@ -946,9 +1069,21 @@ def check(args):
         if missing:
             raise FileNotFoundError(tr("brak plików: {0}", ", ".join(missing)))
 
-    for name, action in (("karta graficzna", gpu), ("Whisper large-v3", whisper), ("GigaAM v3 + wykrywanie mowy", gigaam),
+    for name, action in (("karta graficzna", gpu), ("Whisper large-v3", whisper), ("GigaAM v3 i v4 + wykrywanie mowy", gigaam),
                          (tr("Demucs (oddzielanie głosu)"), demucs), ("Piper", piper), ("XTTS-v2", xtts)):
         step(name, action)
+    try:                                      # X11: opcjonalny lektor VoxCPM2 (5 GB) — pobierany przy pierwszym użyciu
+        from huggingface_hub import snapshot_download
+        snapshot_download(VOXCPM_MODEL, local_files_only=True)
+        print(tr('    ok    VoxCPM2 (lektor)'), flush=True)
+    except Exception:
+        print(tr('    brak  VoxCPM2 (opcjonalny lektor, ok. 5 GB) — pobierze się przy pierwszym użyciu'), flush=True)
+    try:                                      # X8: opcjonalna — bez niej wybór wersji opiera się na samym MetricX
+        comet_kiwi()
+        print(tr('    ok    CometKiwi (druga ocena jakości)'), flush=True)
+    except Exception as e:
+        print(tr('    brak  CometKiwi (opcjonalna druga ocena): {0} — zaakceptuj licencję na '
+                 'https://huggingface.co/{1} i ustaw HF_TOKEN', type(e).__name__, KIWI_MODEL), flush=True)
     if failed:
         sys.exit(1)
 
@@ -1006,9 +1141,94 @@ class XttsTTS:
         return best
 
 
+VOXCPM_MODEL = "openbmb/VoxCPM2"               # X11: lokalny lektor 2B, 30 języków (w tym polski), Apache-2.0
+VOXCPM_VOICE = "Mężczyzna w średnim wieku, spokojny, wyraźny głos lektora"
+
+
+class VoxCpmTTS:
+    """X11: VoxCPM2 — głos opisany słowami („Kobieta, ciepły głos”) albo naśladowany z próbki WAV; ok. 8 GB VRAM."""
+
+    def __init__(self, voice):
+        os.environ.setdefault("TQDM_DISABLE", "1")    # pasek postępu przy każdej kwestii zaśmiecałby dziennik
+        import warnings
+        warnings.filterwarnings("ignore")
+        from voxcpm import VoxCPM
+        print(tr('    VoxCPM2 — wczytuję model...'), flush=True)
+        self.model = VoxCPM.from_pretrained(VOXCPM_MODEL, load_denoiser=False, optimize=False)
+        self.rate = self.model.tts_model.sample_rate
+        voice = (voice or VOXCPM_VOICE).strip()
+        self.reference = voice if Path(voice).is_file() else None
+        self.prefix = "" if self.reference else f"({voice.strip('()')})"
+
+    def speak(self, text):
+        wav = self.model.generate(text=self.prefix + text, reference_wav_path=self.reference,
+                                  cfg_value=2.0, inference_timesteps=10)
+        return np.asarray(wav, np.float32)
+
+
+CLIP_CHECK_MIN = 0.75                         # X11: zgodność tekstu odczytanego z klipu z napisem (0–1)
+CLIP_RETRIES = 2                              # tyle razy kwestia jest nagrywana ponownie, gdy się nie zgadza
+CHECKED_ENGINES = ("xtts", "voxcpm")          # modele generatywne, które potrafią zgubić albo dopowiedzieć słowa
+
+
+def _plain(text):
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+
+
+def clip_match(text, heard):
+    """X11: podobieństwo napisu i tego, co rozpoznawanie mowy usłyszało w klipie (0–1)."""
+    import difflib
+    a, b = _plain(text), _plain(heard)
+    return difflib.SequenceMatcher(None, a, b).ratio() if a else 1.0
+
+
+class ClipChecker:
+    """X11: Whisper odsłuchuje każdy wygenerowany klip; kwestia, której nie słychać tak jak w napisie, idzie
+    do ponownego nagrania (najlepsza z prób zostaje)."""
+
+    def __init__(self):
+        self.model = whisper_model(WHISPER_MODEL, use_torch_cuda_libs())
+
+    def heard(self, audio, rate):
+        import torch
+        import torchaudio.functional as F
+        wav = F.resample(torch.from_numpy(np.ascontiguousarray(audio, np.float32)), rate, 16000).numpy()
+        segments, _ = self.model.transcribe(wav, language="pl", beam_size=1, vad_filter=False,
+                                            condition_on_previous_text=False)
+        return " ".join(s.text.strip() for s in segments)
+
+
+def checked_speak(engine, checker, text, rate):
+    """Nagrywa kwestię; z checker — do CLIP_RETRIES powtórek, gdy zgodność < CLIP_CHECK_MIN.
+    Zwraca (dźwięk, zgodność albo None, liczba powtórek)."""
+    audio = trim_silence(engine.speak(text), rate)
+    if checker is None or len(_plain(text)) < 4:
+        return audio, None, 0
+    best, score, tries = audio, clip_match(text, checker.heard(audio, rate)), 0
+    while score < CLIP_CHECK_MIN and tries < CLIP_RETRIES:
+        tries += 1
+        again = trim_silence(engine.speak(text), rate)
+        value = clip_match(text, checker.heard(again, rate))
+        if value > score:
+            best, score = again, value
+    return best, score, tries
+
+
 ELEVEN_MODEL = "eleven_multilingual_v2"
 ELEVEN_VOICE = "JBFqnCBsd6RMkjVDRZzb"          # George — gotowy głos z biblioteki ElevenLabs
-ELEVEN_LANG_MODELS = {"eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v3"}   # przyjmują language_code
+ELEVEN_LANG_MODELS = {"eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v3", "eleven_v4"}   # przyjmują language_code
+ELEVEN_DIALOGUE_MODELS = {"eleven_v4"}        # X13: gdy zwykłe TTS ich nie przyjmie — przez Text to Dialogue
+ELEVEN_HALF_PRICE = {"eleven_flash_v2_5", "eleven_turbo_v2_5"}   # 0,5 kredytu za znak, pozostałe 1
+ELEVEN_PARALLEL = 4                           # X13: tyle kwestii naraz (limit planów: Free 2, Starter 3, Creator 5)
+
+
+class ElevenSoftError(Exception):
+    """Odpowiedź, na którą program ma plan B (inny adres, pominięcie sprawdzenia) zamiast kończyć pracę."""
+
+
+def eleven_credits(model, chars):
+    """X13: przybliżony koszt w kredytach ElevenLabs."""
+    return int(round(chars * (0.5 if model in ELEVEN_HALF_PRICE else 1.0)))
 
 
 class ElevenLabsTTS:
@@ -1025,7 +1245,7 @@ class ElevenLabsTTS:
         self.voice = self.voice_id(voice or ELEVEN_VOICE)
         print(tr('    ElevenLabs: model {0}, głos {1}', self.model, self.voice), flush=True)
 
-    def request(self, method, path, body=None, timeout=120):
+    def request(self, method, path, body=None, timeout=120, soft=()):
         import json, urllib.request, urllib.error
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(self.API + path, data=data, method=method,
@@ -1036,6 +1256,8 @@ class ElevenLabsTTS:
                     return resp.read()
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")[:300]
+                if e.code in soft:
+                    raise ElevenSoftError(f"{e.code}: {detail}")
                 if e.code == 401:
                     sys.exit(tr("ElevenLabs odrzucił klucz API (401) — sprawdź ELEVENLABS_API_KEY."))
                 if e.code in (402, 403) or "quota" in detail.lower():
@@ -1060,12 +1282,32 @@ class ElevenLabsTTS:
                 return v["voice_id"]
         sys.exit(tr("Nieznany głos ElevenLabs '{0}'. Na koncie: {1}", voice, ", ".join(v.get("name", "") for v in voices)))
 
+    dialogue = False                          # X13: model działa tylko przez Text to Dialogue
+
+    def remaining(self):
+        """X13: kredyty pozostałe w abonamencie albo None (klucz bez prawa odczytu konta, błąd)."""
+        import json
+        try:
+            info = json.loads(self.request("GET", "/user/subscription", timeout=30, soft=(400, 401, 403, 404)))
+            return int(info["character_limit"]) - int(info["character_count"])
+        except (ElevenSoftError, KeyError, TypeError, ValueError):
+            return None
+
     def speak(self, text):
-        body = {"text": text, "model_id": self.model,
-                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}}
-        if self.model in ELEVEN_LANG_MODELS:
-            body["language_code"] = "pl"
-        pcm = self.request("POST", f"/text-to-speech/{self.voice}?output_format=pcm_24000", body)
+        if not self.dialogue:
+            body = {"text": text, "model_id": self.model,
+                    "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}}
+            if self.model in ELEVEN_LANG_MODELS:
+                body["language_code"] = "pl"
+            try:
+                pcm = self.request("POST", f"/text-to-speech/{self.voice}?output_format=pcm_24000", body,
+                                   soft=(400, 422) if self.model in ELEVEN_DIALOGUE_MODELS else ())
+                return np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
+            except ElevenSoftError:
+                self.dialogue = True
+                print(tr('    ElevenLabs: model {0} przez Text to Dialogue', self.model), flush=True)
+        body = {"inputs": [{"text": text, "voice_id": self.voice}], "model_id": self.model, "language_code": "pl"}
+        pcm = self.request("POST", "/text-to-dialogue?output_format=pcm_24000", body)
         return np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
 
 
@@ -1097,9 +1339,17 @@ def tts(args):
     if not cues:
         sys.exit(tr("Brak kwestii do przeczytania."))
     engines = {"xtts": lambda: XttsTTS(args.voice), "piper": lambda: PiperTTS(args.voice),
+               "voxcpm": lambda: VoxCpmTTS(args.voice),
                "elevenlabs": lambda: ElevenLabsTTS(args.voice, getattr(args, "model", None))}
     engine = cached(("tts", args.engine, args.voice, getattr(args, "model", None)), engines[args.engine])
     rate = engine.rate
+    checker = None                            # X11: kontrola klipów przez rozpoznawanie mowy
+    if args.engine in CHECKED_ENGINES and os.environ.get("MKV_TTS_CHECK", "1") != "0":
+        try:
+            checker = cached(("clipcheck",), ClipChecker)
+        except Exception as e:                # bez Whispera lektor działa jak dotąd
+            print(tr('    kontrola klipów niedostępna: {0}', e), flush=True)
+    redone, doubtful = 0, 0
     # punkt kontrolny: każda wygenerowana kwestia trafia do pliku, więc przerwany lektor
     # (XTTS to nawet ponad godzina na film) po wznowieniu generuje tylko brakujące
     cache = Path(args.cache) if args.cache else None
@@ -1108,27 +1358,55 @@ def tts(args):
         ready = sum((cache / clip_name(args, text)).exists() for _, text in cues)
         if ready:
             print(tr('    wznawiam lektora: {0} z {1} kwestii już gotowych', ready, len(cues)), flush=True)
+    made = {}                                 # X13: kwestie nagrane z góry (ElevenLabs kilka naraz)
     if args.engine == "elevenlabs":           # usługa płatna od znaku — widać, ile zużyje ten plik
-        todo = sum(len(text) for _, text in cues if not (cache and (cache / clip_name(args, text)).exists()))
-        print(tr('    ElevenLabs: {0} znaków do przeczytania', todo), flush=True)
-    clips, cursor, sped = [], 0.0, 0
+        missing = list(dict.fromkeys(text for _, text in cues
+                                     if not (cache and (cache / clip_name(args, text)).exists())))
+        chars = sum(len(t) for t in missing)
+        cost, left = eleven_credits(engine.model, chars), engine.remaining() if missing else None
+        print(tr('    ElevenLabs: {0} znaków do przeczytania, ok. {1} kredytów', chars, cost)
+              + (tr(' (w abonamencie zostało {0})', left) if left is not None else ""), flush=True)
+        if left is not None and cost > left:  # X13: stop przed wydaniem — plik i tak by nie powstał w całości
+            sys.exit(tr("ElevenLabs: ten plik potrzebuje ok. {0} kredytów, a w abonamencie zostało {1} — "
+                        "doładuj konto albo wybierz tańszy model (Flash).", cost, left))
+        workers = max(1, min(8, int(os.environ.get("MKV_ELEVEN_PARALLEL", ELEVEN_PARALLEL))))
+        if missing and workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            done = 0
+            with ThreadPoolExecutor(workers) as pool:
+                for text, audio in zip(missing, pool.map(lambda t: trim_silence(engine.speak(t), rate), missing)):
+                    made[text] = audio
+                    if cache:
+                        saved = cache / clip_name(args, text)
+                        tmp = saved.with_suffix(".tmp.npy")
+                        np.save(tmp, (np.clip(audio, -1, 1) * 32767).astype(np.int16))
+                        os.replace(tmp, saved)
+                    done += 1
+                    progress(tr("ElevenLabs: nagrano"), done, len(missing))
+            print()
+    clips, cursor, sped, late = [], 0.0, 0, 0
     for i, (start, text) in enumerate(cues):
         saved = cache / clip_name(args, text) if cache else None
-        if saved and saved.exists():
+        if text in made:
+            audio = made[text]
+        elif saved and saved.exists():
             audio = np.load(saved).astype(np.float32) / 32767
         else:
-            audio = trim_silence(engine.speak(text), rate)
+            audio, score, tries = checked_speak(engine, checker, text, rate)
+            redone += tries > 0
+            doubtful += score is not None and score < CLIP_CHECK_MIN
             if saved:
                 tmp = saved.with_suffix(".tmp.npy")
                 np.save(tmp, (np.clip(audio, -1, 1) * 32767).astype(np.int16))
                 os.replace(tmp, saved)
-        begin = max(start, cursor + 0.08)         # nie wchodź na poprzednią kwestię
+        begin = max(start + LEKTOR_DELAY, cursor + 0.08)   # chwilę po oryginale, nie na poprzednią kwestię
+        late += begin - start > LEKTOR_DELAY + 1.0
         if i + 1 < len(cues):
-            slot = max(0.4, cues[i + 1][0] - begin)
+            slot = max(0.4, cues[i + 1][0] + LEKTOR_DELAY - begin)
             ratio = len(audio) / rate / slot
             if ratio > 1.03:
                 # opóźniony lektor może mówić szybciej, żeby dogonić obraz
-                limit = LAG_SPEEDUP if begin - start > 0.5 else MAX_SPEEDUP
+                limit = LAG_SPEEDUP if begin - start > LEKTOR_DELAY + 0.5 else MAX_SPEEDUP
                 audio = speed_up(audio, rate, min(limit, ratio))
                 sped += 1
         clips.append((int(begin * rate), audio))
@@ -1146,6 +1424,10 @@ def tts(args):
         w.setframerate(rate)
         w.writeframes(pcm.tobytes())
     print(tr('    lektor: {0} kwestii, przyspieszono {1}', len(cues), sped))
+    if checker is not None:
+        print(tr('    kontrola klipów (Whisper): nagrano ponownie {0}, nadal niezgodnych z napisem {1}', redone, doubtful))
+    if late:
+        print(tr('    lektor: {0} kwestii zaczyna się ponad 1 s po czasie (za długi tekst przy szybkich dialogach)', late))
 
 
 QE_MODEL = "google/metricx-24-hybrid-xl-v2p6-bfloat16"   # ocena tłumaczenia bez wzorca (C5), Apache-2.0
@@ -1185,10 +1467,50 @@ def qe(args):
     Path(args.out).write_text(json.dumps([round(x, 2) for x in scores]), encoding="utf-8")
 
 
+KIWI_MODEL = "Unbabel/wmt22-cometkiwi-da"     # X8: druga ocena bez wzorca (0–1, więcej = lepiej), CC BY-NC-SA
+
+
+def kiwi(args):
+    """X8: CometKiwi — niezależna od MetricX ocena par [oryginał, tłumaczenie]; plik JSON z wynikami 0–1.
+    Pilnuje, żeby wybór wersji wg MetricX nie nagradzał tłumaczeń, które oszukują tylko ten jeden model."""
+    import logging
+    import warnings
+    warnings.filterwarnings("ignore")
+    logging.getLogger("pytorch_lightning").setLevel(logging.ERROR)
+    logging.getLogger("lightning").setLevel(logging.ERROR)
+    from comet import download_model, load_from_checkpoint
+    device = use_torch_cuda_libs()
+
+    def load():
+        print(tr('    druga ocena jakości ({0}) — wczytuję model...', KIWI_MODEL), flush=True)
+        return load_from_checkpoint(download_model(KIWI_MODEL)).eval()
+
+    model = cached(("kiwi", device), load)
+    pairs = json.loads(Path(args.pairs).read_text(encoding="utf-8"))
+    data = [{"src": src, "mt": hyp} for src, hyp in pairs]
+    out = model.predict(data, batch_size=32, gpus=1 if device == "cuda" else 0, progress_bar=False) if data else None
+    scores = list(out.scores) if out else []
+    print(tr('    druga ocena jakości: {0} par', len(scores)), flush=True)
+    Path(args.out).write_text(json.dumps([round(float(x), 4) for x in scores]), encoding="utf-8")
+
+
 def free(args=None):
     """Zwalnia modele z pamięci karty — przed tłumaczeniem dużym modelem w Ollamie (proces zostaje)."""
     if not _models:
         return
+    parked, seen = [], set()
+    for key, obj in list(_models.items()):
+        parts = _movable(obj) if "cuda" in key else None
+        fresh = [p for p in parts or [] if id(p) not in seen]
+        if parts is not None and free_ram_gb() - _size_gb(fresh) >= PARK_MIN_FREE_GB:
+            try:
+                for part in fresh:
+                    _move(part, "cpu")
+                    seen.add(id(part))
+                _parked[key] = (obj, parts)       # wspólne części (Whisper w dwóch kluczach) wracają z każdym
+                parked.append(str(key[0]))
+            except Exception:
+                log_error(f"odłożenie {key[0]} do RAM")
     _models.clear()
     import gc
     gc.collect()
@@ -1197,7 +1519,8 @@ def free(args=None):
         torch.cuda.empty_cache()
     except ImportError:
         pass
-    print(tr('    modele audio zwolnione z pamięci karty'), flush=True)
+    print(tr('    modele audio zwolnione z pamięci karty') +
+          (tr(' (w RAM do następnego pliku: {0})', ", ".join(parked)) if parked else ""), flush=True)
 
 
 def main():
@@ -1232,7 +1555,7 @@ def main():
     s = sub.add_parser("tts")
     s.add_argument("srt")
     s.add_argument("out")
-    s.add_argument("--engine", choices=["piper", "xtts", "elevenlabs"], default="piper")
+    s.add_argument("--engine", choices=["piper", "xtts", "voxcpm", "elevenlabs"], default="piper")
     s.add_argument("--model", help=tr('ElevenLabs: model (np. eleven_multilingual_v2, eleven_v3, eleven_flash_v2_5)'))
     s.add_argument("--voice", help=tr('Piper: nazwa głosu; XTTS: nazwa wbudowanego głosu albo plik WAV z próbką'))
     s.add_argument("--cache", help=tr('folder na gotowe kwestie — pozwala wznowić przerwane generowanie'))
@@ -1248,6 +1571,9 @@ def main():
     q = sub.add_parser("qe")
     q.add_argument("pairs")
     q.add_argument("out")
+    q = sub.add_parser("kiwi")
+    q.add_argument("pairs")
+    q.add_argument("out")
     sub.add_parser("check")
     sub.add_parser("free", help=tr('zwolnij modele z pamięci karty (tryb serve)'))
     sub.add_parser("serve", help=tr('praca ciągła: polecenia (JSON, po jednym w wierszu) czytane z wejścia, modele zostają w pamięci między plikami'))
@@ -1255,7 +1581,8 @@ def main():
     if args.cmd == "serve":
         return serve(ap)
     try:
-        {"transcribe": transcribe, "tts": tts, "check": check, "detect": detect, "ocr": ocr}[args.cmd](args)
+        {"transcribe": transcribe, "tts": tts, "check": check, "detect": detect, "ocr": ocr, "qe": qe,
+         "kiwi": kiwi}[args.cmd](args)
     except Exception:
         log_error(args.cmd)
         raise
@@ -1266,6 +1593,16 @@ def serve(ap):
 
     Po każdym poleceniu wypisuje wiersz END_MARK z kodem 0 (sukces) albo 1 i opisem błędu.
     """
+    _marks["on"] = True
+
+    def life():                               # proces żyje (nie zamarł cały) — nawet gdy etap długo milczy
+        while True:
+            time.sleep(LIFE_EVERY)
+            try:
+                print(f"\n{LIFE_MARK}", flush=True)
+            except (OSError, ValueError):
+                return
+    threading.Thread(target=life, daemon=True).start()
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -1274,9 +1611,9 @@ def serve(ap):
             argv = json.loads(line)
             sys.argv = [sys.argv[0], *argv]   # do opisu w audio_blad.txt
             args = ap.parse_args(argv)
-            if args.cmd not in ("transcribe", "tts", "detect", "ocr", "free", "qe"):
+            if args.cmd not in ("transcribe", "tts", "detect", "ocr", "free", "qe", "kiwi"):
                 raise ValueError(tr('polecenie {0} nie działa w trybie serve', args.cmd))
-            {"transcribe": transcribe, "tts": tts, "detect": detect, "ocr": ocr, "free": free, "qe": qe}[args.cmd](args)
+            {"transcribe": transcribe, "tts": tts, "detect": detect, "ocr": ocr, "free": free, "qe": qe, "kiwi": kiwi}[args.cmd](args)
         except SystemExit as e:               # sys.exit("opis") w poleceniach i błędy argparse
             if e.code not in (None, 0):
                 code, message = 1, str(e.code)

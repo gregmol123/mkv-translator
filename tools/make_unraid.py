@@ -4,11 +4,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ["translate_mkv.py", "ui_en.py", "unraid/Dockerfile", "unraid/zainstaluj.sh", "unraid/ustawienia.sh"]
+FILES = ["translate_mkv.py", "subtitles.py", "ui_en.py", "unraid/Dockerfile", "unraid/zainstaluj.sh", "unraid/ustawienia.sh"]
 
 
 def main():
-    for name in ("translate_mkv.py", "ui_en.py"):
+    for name in ("translate_mkv.py", "subtitles.py", "ui_en.py"):
         shutil.copy2(ROOT / name, ROOT / "unraid" / name)
         print("unraid/" + name)
     if len(sys.argv) > 1:

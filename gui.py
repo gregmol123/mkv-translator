@@ -4,6 +4,7 @@ Uruchamiane przez translate_mkv.run_gui() (skrypt bez argumentów, --gui albo pl
 """
 from translate_mkv import *                  # noqa: F401,F403 — okno korzysta z całej logiki programu
 from translate_mkv import FINISHED_STATES    # noqa: F401
+import translate_mkv                          # X5: MUX_LATER ustawiany na czas pliku
 
 
 # ---------------------------------------------------------------- okno kolejki
@@ -11,17 +12,89 @@ from translate_mkv import FINISHED_STATES    # noqa: F401
 class LogWriter:
     """Zastępuje stdout: przekazuje wypisywany tekst do okna i dopisuje go do pliku dziennika."""
 
-    def __init__(self, events, log_file=None):
+    PROGRESS_EVERY = 30      # s — licznik postępu ("\r") trafia do pliku najwyżej co tyle sekund
+    SHOW_GAP = 30            # s — od tej przerwy wiersz dostaje czas trwania poprzedniego etapu [+m:ss]
+    LOG_MAX_BYTES = 20_000_000   # X6: większy dziennik idzie do dziennik.1.txt (najstarszy: dziennik.3.txt)
+    LOG_KEEP = 3
+
+    def __init__(self, events, log_file=None, clock=None):
         self.events = events
         self.log_file = log_file
+        self.clock = clock or time.time
+        self.at_line_start = True
+        self.last_line = None        # kiedy zaczął się poprzedni wiersz (= początek etapu)
+        self.last_progress = 0.0     # kiedy ostatnio zapisano licznik postępu
+        self.counter = None          # zbierany licznik postępu (tekst po "\r"), None = zwykły tekst
+        self.last_text_at = self.clock()   # X6: ostatni komunikat (także licznik) — do paska etapu i alarmu
+        self.writes = 0
+
+    def end_counter(self, now, out, final=False):
+        """Zapisuje zebrany licznik: końcowy (zakończony nową linią) zawsze, pośredni najwyżej co PROGRESS_EVERY s."""
+        counter, self.counter = (self.counter or "").strip(), None
+        if counter and (final or now - self.last_progress >= self.PROGRESS_EVERY):
+            self.last_progress = now
+            out.append(("" if self.at_line_start else "\n") + f"{self.stamp(now)}   ↻ {counter}\n")
+            self.at_line_start = True
+
+    @staticmethod
+    def span(seconds):
+        s = int(seconds)
+        return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+    def stamp(self, now):
+        return time.strftime("%H:%M:%S", time.localtime(now))
+
+    def file_text(self, text):
+        """Tekst do dziennika na dysku: znacznik czasu na początku każdego wiersza, przy dłuższej przerwie czas
+        poprzedniego etapu, a z liczników nadpisywanych w miejscu ("\\r") — najwyżej jeden wpis co PROGRESS_EVERY s."""
+        now, out = self.clock(), []
+        for i, part in enumerate(text.split("\r")):
+            if i:                                         # nowy licznik postępu: poprzedni jest już pełny
+                self.end_counter(now, out)
+                self.counter = ""
+            if self.counter is not None:                  # licznik trwa do końca wiersza (może przyjść w kawałkach)
+                seg, newline, part = part.partition("\n")
+                self.counter += seg
+                if not newline:
+                    continue
+                self.end_counter(now, out, final=True)
+                if not self.at_line_start:
+                    out.append("\n")
+                    self.at_line_start = True
+            for line in part.splitlines(keepends=True):
+                if self.at_line_start and line.strip():
+                    gap = now - self.last_line if self.last_line is not None else 0
+                    out.append(self.stamp(now) + (f" [+{self.span(gap)}]" if gap >= self.SHOW_GAP else "") + " ")
+                    self.last_line = now
+                out.append(line)
+                self.at_line_start = line.endswith("\n")
+        return "".join(out)
+
+    def rotate(self):
+        """X6: dziennik ponad LOG_MAX_BYTES przesuwa się do dziennik.1.txt, starsze o jeden dalej."""
+        path = Path(self.log_file)
+        try:
+            if path.stat().st_size < self.LOG_MAX_BYTES:
+                return
+            for n in range(self.LOG_KEEP, 0, -1):
+                older = path.with_name(f"{path.stem}.{n}{path.suffix}")
+                newer = path.with_name(f"{path.stem}.{n - 1}{path.suffix}") if n > 1 else path
+                if newer.exists():
+                    os.replace(newer, older)
+        except OSError:
+            pass
 
     def write(self, text):
         if not text:
             return
+        self.last_text_at = self.clock()
         self.events.put(("log", text))
         if self.log_file:
-            kept = re.sub(r"\r[^\n]*", "", text)    # bez liczników postępu nadpisywanych w miejscu
+            kept = self.file_text(text)
             if kept:
+                self.writes += 1
+                if self.writes % 200 == 1:
+                    self.rotate()
                 try:
                     with open(self.log_file, "a", encoding="utf-8") as f:
                         f.write(kept)
@@ -50,6 +123,105 @@ def changelog_text():
     return tr('Historia zmian jest na GitHubie: https://github.com/gregmol123/mkv-translator/blob/main/CHANGELOG.md')
 
 
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "MKV Translator"
+
+
+def startup_command():
+    """Polecenie dla autostartu Windows: okno kolejki, które samo wznawia pracę (--autostart)."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --autostart'
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    return f'"{pythonw if pythonw.exists() else sys.executable}" "{Path(__file__).resolve().with_name("translate_mkv.py")}" --gui --autostart'
+
+
+def startup_enabled():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            return bool(winreg.QueryValueEx(key, RUN_NAME)[0])
+    except (ImportError, OSError):
+        return False
+
+
+def set_startup(on):
+    """Włącza/wyłącza uruchamianie programu przy logowaniu do Windows (wpis Run bieżącego użytkownika).
+    Przy logowaniu, a nie przy starcie systemu: dyski sieciowe i ich hasła istnieją dopiero w sesji użytkownika."""
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        if on:
+            winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, startup_command())
+        else:
+            try:
+                winreg.DeleteValue(key, RUN_NAME)
+            except FileNotFoundError:
+                pass
+
+
+def keep_awake(on):
+    """Komputer nie zasypia, póki kolejka pracuje (ekran może się wyłączać). Wywoływane z wątku okna."""
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except (ImportError, AttributeError, OSError):
+        pass                                  # poza Windows nic do zrobienia
+
+
+QUEUE_BACKUPS = 2               # kolejka.json.bak1 (nowsza), .bak2
+QUEUE_BACKUP_EVERY = 600        # s — kopia zapasowa kolejki najwyżej co tyle (zapis idzie przy każdej zmianie stanu)
+
+
+def queue_backups(path):
+    return [path.with_name(f"{path.name}.bak{n}") for n in range(1, QUEUE_BACKUPS + 1)]
+
+
+def read_queue_file(path):
+    """(dane, źródło) z kolejki: najpierw plik, a gdy jest uszkodzony albo go brak — najnowsza czytelna kopia.
+    Uszkodzony plik zostaje przemianowany (…uszkodzony-RRRRMMDD-GGMM), żeby pierwszy zapis go nie nadpisał.
+    (None, None), gdy nie ma żadnej czytelnej wersji."""
+    broken = False
+    for source in [path, *queue_backups(path)]:
+        try:
+            data = json.loads(source.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("zły format")
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, UnicodeDecodeError):
+            broken = broken or source == path
+            continue
+        if broken:
+            try:
+                path.replace(path.with_name(f"{path.name}.uszkodzony-{time.strftime('%Y%m%d-%H%M')}"))
+            except OSError:
+                pass
+        return data, source
+    if broken:
+        try:
+            path.replace(path.with_name(f"{path.name}.uszkodzony-{time.strftime('%Y%m%d-%H%M')}"))
+        except OSError:
+            pass
+    return None, None
+
+
+def write_queue_file(path, data, backup=False):
+    """Zapis kolejki odporny na zanik prądu: plik tymczasowy + fsync + podmiana; backup=True najpierw przesuwa
+    kopie (.bak1 → .bak2) i kopiuje bieżący plik do .bak1."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, ensure_ascii=False, indent=1))
+        f.flush()
+        os.fsync(f.fileno())
+    if backup and path.exists():
+        baks = queue_backups(path)
+        for older, newer in zip(reversed(baks), reversed(baks[:-1])):
+            if newer.exists():
+                os.replace(newer, older)
+        shutil.copy2(path, baks[0])
+    os.replace(tmp, path)
+
+
 def tk_error():
     import tkinter
     return tkinter.TclError
@@ -57,11 +229,12 @@ def tk_error():
 
 class QueueApp:
     WAITING, RUNNING = "Oczekuje", "W toku..."
+    MUXING = "Składanie..."                  # X5: napisy gotowe, plik MKV składa się w tle
 
     # opcje okna zapisywane razem z kolejką
     SAVED_OPTIONS = ("recursive", "model", "mux", "keep", "force", "whisper", "asr", "separate",
                      "lektor", "voice", "replace_audio", "parallel", "move_done", "notify_toast", "ntfy_topic",
-                     "source", "target", "repair_model", "whisper_model", "backup", "backup_days", "diarize")
+                     "source", "target", "repair_model", "whisper_model", "backup", "backup_days", "diarize", "phase")
     # listy wyboru, w których okno pokazuje tekst w swoim języku, a kolejka zapisuje klucz (tekst polski)
     AUTO = "automatycznie"
     CHOICE_OPTIONS = {"source": SOURCE_CHOICES, "target": TARGET_CHOICES, "lektor": ("brak",), "repair_model": (AUTO,)}
@@ -72,7 +245,8 @@ class QueueApp:
                     "Do sprawdzenia": {"foreground": "#8250df"},
                     "Błąd": {"foreground": "#cf222e"}, "Przerwano": {"foreground": "#9a6700"},
                     "Pominięto": {"foreground": "#6e7781"},
-                    "W toku...": {"foreground": "#0b5cad", "background": "#e3f0ff"}}
+                    "W toku...": {"foreground": "#0b5cad", "background": "#e3f0ff"},
+                    "Składanie...": {"foreground": "#0b5cad"}}
     PROGRESS_RE = re.compile(r"(przetłumaczono|translated|lektor:?|voice-over:?|kwestia|cue|rozpozna\w*|recogni\w*)"
                              r"\D*(\d+)\s*/\s*(\d+)")
 
@@ -88,8 +262,11 @@ class QueueApp:
         self.modes = {}                       # przerwane pliki: "resume" albo "restart"
         self.forced = set()                   # tłumaczone od nowa — przerwanie i wznowienie tego nie kasuje
         self.net_retries = {}                 # ile razy plik wznawiano po zaniku łącza z serwerem
+        self.queue_backup_at = 0.0            # kiedy ostatnio zrobiono kopię kolejki (.bak1)
+        self.transient_retries = {}           # ile razy plik ponawiano po chwilowym błędzie karty/Ollamy
         self.states = {}                      # stan pliku (klucz po polsku); w tabeli widać tr(stan)
         self.tracks = {}                      # ścieżka napisów wybrana ręcznie dla pliku (numer od 1)
+        self.reasons = {}                     # X16: przyczyna błędu pliku (tekst błędu)
         self.prios = {}                       # priorytet pliku: 1 wysoki, -1 niski (brak = normalny)
         self.drag = None                      # przeciągany wiersz kolejki
         self.alive = True                     # False po przebudowie okna w innym języku
@@ -97,7 +274,16 @@ class QueueApp:
         self.move_flag = False                # stan pola "gotowe → skonczone" odczytany w wątku okna
         self.durations = []                   # czasy plików przetworzonych w tej sesji (do szacowania końca)
         self.avg_seconds = None               # średni czas pliku z poprzednich sesji (zapisany z kolejką)
+        self.kinds = []                       # X6: (ze słuchu?, czas) plików tej sesji — osobne ETA
+        self.avg_kind = {}                    # X6: średnie z poprzednich sesji: {"speech": s, "subs": s}
+        self.last_kind = False
+        self.stuck_alerted = None             # X6: plik, o którego staniu już powiadomiono
+        self.progress_base = ""
         self.file_started = self.run_started = None
+        self.hang_streak = 0                  # X3: 1 = poprzedni plik pominięty po zawieszeniu
+        from concurrent.futures import ThreadPoolExecutor
+        self.mux_pool = ThreadPoolExecutor(max_workers=1)   # X5: składanie MKV w tle, po jednym pliku
+        self.mux_pending = 0
         self.stop_reason = None               # awaria narzędzia, która zatrzymała kolejkę (do powiadomienia)
         self.queue_file = queue_file          # tu kolejka i jej stan czekają na następne uruchomienie
         self.plex_log = queue_file.with_name("plex_nazwy.json") if queue_file else None
@@ -137,6 +323,8 @@ class QueueApp:
                               (tr('Popraw oznaczone „Do sprawdzenia”'), self.repair_flagged),
                               (tr('Seriale tłumaczone ze słuchu...'), self.speech_dialog),
                               (tr('Sprawdź, które pliki mają już napisy'), self.check_polish),
+                              (tr('Pokrycie biblioteki...'), self.coverage_dialog),
+                              (tr('Słowniczek i ustawienia serialu...'), self.glossary_dialog),
                               (tr('Nazwy Plex...'), self.plex_dialog), (tr('Zamień TS → MKV'), self.ts_to_mkv), None,
                               (tr('Zapisz kolejkę do pliku...'), self.export_queue),
                               (tr('Usuń zakończone z kolejki'), self.clear_done), (tr('Wyczyść całą kolejkę'), self.clear),
@@ -188,13 +376,18 @@ class QueueApp:
         self.tree.bind("<ButtonPress-1>", self.drag_start, add="+")
         self.tree.bind("<B1-Motion>", self.drag_motion, add="+")
         self.tree.bind("<ButtonRelease-1>", self.drag_end, add="+")
+        self.tree.bind("<<TreeviewSelect>>", self.show_reason, add="+")
         for key, cmd in (("<Control-Up>", lambda: self.move(-1)), ("<Control-Down>", lambda: self.move(1)),
                          ("<Control-Home>", self.move_top), ("<Control-End>", self.move_bottom)):
             self.tree.bind(key, lambda e, cmd=cmd: (cmd(), "break")[1])
         self.row_menu = tk.Menu(root, tearoff=False)
         self.fill_menu(self.row_menu, ((tr('Otwórz folder'), self.open_folder),
                                        (tr('Ponów (ustaw jako oczekujące)'), self.requeue),
-                                       (tr('Wybierz ścieżkę napisów...'), self.track_dialog), None))
+                                       (tr('Ponów wszystkie z tą przyczyną błędu'), self.requeue_same_reason),
+                                       (tr('Słowniczek i ustawienia serialu...'), self.glossary_dialog),
+                                       (tr('Wybierz ścieżkę napisów...'), self.track_dialog), None,
+                                       (tr('Pokaż uwagi (kwestie do przejrzenia)'), self.open_notes),
+                                       (tr('Otwórz w Subtitle Edit'), self.open_subtitle_edit), None))
         for prio, label in self.PRIORITIES.items():
             self.row_menu.add_command(label=tr('Priorytet: {0}', tr(label)), command=lambda p=prio: self.prioritize(p))
         self.row_menu.add_separator()
@@ -280,7 +473,8 @@ class QueueApp:
         self.separate = tk.BooleanVar(value=True)
         check(g, 0, tr('rozpoznaj mowę z dźwięku'), self.whisper)
         ttk.Label(g, text=tr('Silnik:')).grid(row=1, column=0, sticky="w")
-        ttk.Combobox(g, textvariable=self.asr, values=["GigaAM", "GigaAM-RNNT", "Whisper", "GigaAM+Whisper"], width=16,
+        ttk.Combobox(g, textvariable=self.asr, values=["GigaAM", "GigaAM-RNNT", "GigaAM-v4", "Whisper", "GigaAM+Whisper",
+                                                          "GigaAM-v4+Whisper"], width=18,
                      state="readonly").grid(row=1, column=1, sticky="w", pady=2)
         # GigaAM zna tylko rosyjski — inne języki mowy zawsze rozpoznaje Whisper w wybranym rozmiarze
         ttk.Label(g, text=tr('Model Whisper:')).grid(row=2, column=0, sticky="w")
@@ -290,13 +484,15 @@ class QueueApp:
         check(g, 3, tr('oddziel głos od muzyki (Demucs)'), self.separate)
         self.diarize = tk.BooleanVar(value=False)
         check(g, 4, tr('rozpoznawaj mówców (myślniki, płeć; pyannote)'), self.diarize)
+        self.phase = tk.BooleanVar(value=True)
+        check(g, 5, tr('tryb fazowy: mowa kilku plików pod rząd, składanie MKV w tle'), self.phase)
 
         g = group(tr('Lektor'))
         self.lektor = tk.StringVar(value=tr("brak"))
         self.voice = tk.StringVar()
         self.replace_audio = tk.BooleanVar(value=False)
         ttk.Label(g, text=tr('Silnik:')).grid(row=0, column=0, sticky="w")
-        lektor_box = ttk.Combobox(g, textvariable=self.lektor, values=[tr("brak"), "Piper", "XTTS-v2", *ELEVEN_MODELS],
+        lektor_box = ttk.Combobox(g, textvariable=self.lektor, values=[tr("brak"), "Piper", "XTTS-v2", "VoxCPM2", *ELEVEN_MODELS],
                                   width=26, state="readonly")
         lektor_box.grid(row=0, column=1, sticky="w", pady=2)
         lektor_box.bind("<<ComboboxSelected>>", lambda e: self.lektor_changed())
@@ -316,6 +512,9 @@ class QueueApp:
         ttk.Label(g, text=tr('Telefon (ntfy):')).grid(row=1, column=0, sticky="w")
         ttk.Entry(g, textvariable=self.ntfy_topic, width=20).grid(row=1, column=1, sticky="ew", pady=2)
         ttk.Button(g, text=tr('Wyślij próbne'), command=self.test_notify).grid(row=2, column=1, sticky="w", pady=2)
+        self.win_start = tk.BooleanVar(value=startup_enabled())
+        ttk.Checkbutton(g, text=tr('uruchamiaj z Windows (kolejka rusza sama)'), variable=self.win_start,
+                        command=self.toggle_startup).grid(row=3, column=0, columnspan=2, sticky="w", pady=2)
 
         # ---- pasek stanu: postęp całej kolejki i bieżącego pliku
         foot = ttk.Frame(root, padding=(10, 6, 10, 10))
@@ -334,7 +533,7 @@ class QueueApp:
         self.load_queue()
         self.add(paths)
         if os.environ.get("MKV_AUTOSTART") == "1":   # uruchomienie z harmonogramu/skryptu: kolejka rusza sama
-            root.after(1500, self.start)
+            root.after(1500, lambda: self.start(auto=True))
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.poll)
 
@@ -611,17 +810,17 @@ class QueueApp:
             self.repair_box.configure(values=[tr(self.AUTO), *models])
 
     def lektor_changed(self):
-        voices = {"Piper": PIPER_VOICES, "XTTS-v2": XTTS_VOICES}.get(self.lektor.get(),
+        voices = {"Piper": PIPER_VOICES, "XTTS-v2": XTTS_VOICES, "VoxCPM2": VOXCPM_VOICES}.get(self.lektor.get(),
                                                                     ELEVEN_VOICES if self.lektor.get() in ELEVEN_MODELS else [])
         self.voice_box.configure(values=voices, state="normal" if voices else "disabled")
         self.voice.set(voices[0] if voices else "")
-        self.sample_btn.configure(state="normal" if self.lektor.get() == "XTTS-v2" else "disabled")
+        self.sample_btn.configure(state="normal" if self.lektor.get() in ("XTTS-v2", "VoxCPM2") else "disabled")
         self.listen_btn.configure(state="normal" if voices else "disabled")
 
     def listen_voice(self):
         """Krótka próbka wybranego lektora (ElevenLabs zużywa na nią kilkadziesiąt znaków z abonamentu)."""
         name, voice = self.lektor.get(), self.voice.get().strip()
-        engine = {"Piper": "piper", "XTTS-v2": "xtts"}.get(name) or ("elevenlabs" if name in ELEVEN_MODELS else None)
+        engine = {"Piper": "piper", "XTTS-v2": "xtts", "VoxCPM2": "voxcpm"}.get(name) or ("elevenlabs" if name in ELEVEN_MODELS else None)
         if not engine:
             return
         self.listen_btn.configure(state="disabled")
@@ -1004,14 +1203,28 @@ class QueueApp:
         return win, apply, folders, refresh, table, undo
 
     def load_queue(self):
-        try:
-            data = json.loads(self.queue_file.read_text(encoding="utf-8"))
-        except (AttributeError, OSError, ValueError):
+        if not self.queue_file:
             return
+        data, source = read_queue_file(self.queue_file)
+        if data is None:
+            if any(p.name.startswith(self.queue_file.name + ".uszkodzony") for p in self.queue_file.parent.iterdir()):
+                print(tr('UWAGA: plik kolejki jest uszkodzony i nie ma czytelnej kopii — zachowany jako {0}.uszkodzony-…',
+                         self.queue_file.name))
+            return
+        if source != self.queue_file:
+            print(tr('UWAGA: plik kolejki był uszkodzony albo go brakowało — wczytano kopię {0}.', source.name))
+        other = APP_DIR / "dist" / self.queue_file.name
+        try:
+            if other.resolve() != self.queue_file.resolve() and time.time() - other.stat().st_mtime < 7 * 86400:
+                print(tr('UWAGA: obok jest druga, niedawno zmieniana kolejka ({0}) — pewnie z drugiej kopii programu. '
+                         'Uruchamiaj jedną kopię, inaczej zmiany rozjeżdżają się między kolejkami.', other))
+        except OSError:
+            pass
         options = data.get("options", {})
         if options.get("seen_version") != VERSION:   # nowa wersja programu — pokaż, co się zmieniło
             self.root.after(800, self.changelog_dialog)
         self.avg_seconds = (data.get("stats") or {}).get("avg_seconds")
+        self.avg_kind = (data.get("stats") or {}).get("avg_kind") or {}
         for name in self.SAVED_OPTIONS:
             if name in options and name != "voice":
                 value = options[name]
@@ -1022,9 +1235,11 @@ class QueueApp:
         for entry in data.get("items", []):
             path = Path(entry["path"])
             # plik przetwarzany w chwili zamknięcia programu traktujemy jak przerwany
-            state = "Przerwano" if entry.get("state") == self.RUNNING else entry.get("state", self.WAITING)
+            state = "Przerwano" if entry.get("state") in (self.RUNNING, self.MUXING) else entry.get("state", self.WAITING)
             item = self.new_row(path, state, entry.get("priority", 0))
             self.set_track(item, entry.get("track"))
+            if entry.get("reason"):
+                self.reasons[item] = entry["reason"]
             if entry.get("root"):
                 self.roots[item] = entry["root"]
             if entry.get("mode") == "repair" and state in (self.WAITING, "Przerwano"):
@@ -1037,6 +1252,7 @@ class QueueApp:
             return
         items = [{"path": str(Path(self.tree.set(i, "dir")) / self.tree.set(i, "file")),
                   "state": self.state_of(i), "root": self.roots.get(i), "track": self.tracks.get(i),
+                  **({"reason": self.reasons[i]} if self.reasons.get(i) and self.state_of(i) == "Błąd" else {}),
                   **({"mode": "repair"} if self.modes.get(i) == "repair" or i in self.forced else {}),
                   **({"priority": self.prios[i]} if self.prios.get(i) else {})}
                  for i in self.tree.get_children()]
@@ -1047,11 +1263,11 @@ class QueueApp:
         options["ui_lang"] = ui["lang"]
         options["seen_version"] = VERSION       # "Co nowego" pokazuje się raz po aktualizacji
         try:
-            tmp = self.queue_file.with_name(self.queue_file.name + ".tmp")
-            stats = {"avg_seconds": self.average_seconds()}
-            tmp.write_text(json.dumps({"items": items, "options": options, "stats": stats}, ensure_ascii=False,
-                                      indent=1), encoding="utf-8")
-            os.replace(tmp, self.queue_file)
+            stats = {"avg_seconds": self.average_seconds(), "avg_kind": self.kind_averages()}
+            backup = time.time() - self.queue_backup_at >= QUEUE_BACKUP_EVERY
+            write_queue_file(self.queue_file, {"items": items, "options": options, "stats": stats}, backup)
+            if backup:
+                self.queue_backup_at = time.time()
         except OSError:
             pass                              # brak zapisu kolejki nie może przerywać pracy
 
@@ -1072,7 +1288,7 @@ class QueueApp:
             if counts.get(state):
                 parts.append(f"{label} {counts[state]}")
         self.status.configure(text="  ·  ".join(parts))
-        finished = len(states) - counts.get(self.WAITING, 0) - counts.get(self.RUNNING, 0)
+        finished = len(states) - counts.get(self.WAITING, 0) - counts.get(self.RUNNING, 0) - counts.get(self.MUXING, 0)
         self.progress.configure(maximum=max(1, len(states)), value=finished)
 
     @staticmethod
@@ -1093,7 +1309,7 @@ class QueueApp:
         """Wyrównuje OLLAMA_NUM_PARALLEL do pola "Równolegle" (restart Ollamy w tle); potem ewentualnie kolejka."""
         want = self.safe_parallel()
         current = ollama_server_parallel()
-        if not ollama_is_local() or current == want:
+        if not ollama_is_local() or current == want or (ollama_own_instance() and not own_ollama_started()):
             if not then_start:
                 print(tr('\nOllama ma już ustawione: równolegle {0}', want) if ollama_is_local()
                       else tr('\nOllama działa na innym komputerze ({0}) — tam trzeba ją ustawić', OLLAMA_URL))
@@ -1126,7 +1342,7 @@ class QueueApp:
         if not chosen:
             messagebox.showinfo("MKV Translator", tr('W kolejce nie ma plików „Do sprawdzenia”.'))
             return
-        if not messagebox.askyesno("MKV Translator", tr('Przetłumaczyć ponownie {0} plików z automatyczną naprawą?\n\nObecne polskie napisy zostaną zastąpione nowymi (kopia .pl.bak.srt zostaje przy plikach AVI). Pliki z rozpoznawaniem mowy przejdą je ponownie.', len(chosen))):
+        if not messagebox.askyesno("MKV Translator", tr('Przetłumaczyć ponownie {0} plików z automatyczną naprawą?\n\nObecne polskie napisy zostaną zastąpione nowymi (kopia .pl.bak.srt zostaje przy plikach AVI). Rozpoznana wcześniej mowa jest używana ponownie, jeśli program ją zapamiętał.', len(chosen))):
             return
         for item in chosen:
             self.modes[item] = "repair"
@@ -1224,16 +1440,55 @@ class QueueApp:
             return sum(recent) / len(recent)
         return self.avg_seconds
 
+    def kind_averages(self):
+        """X6: średni czas pliku ze słuchu i z napisami (ostatnie 20 każdego rodzaju, inaczej z poprzednich sesji)."""
+        out = dict(self.avg_kind)
+        for key, flag in (("speech", True), ("subs", False)):
+            recent = [d for k, d in self.kinds if k == flag][-20:]
+            if recent:
+                out[key] = sum(recent) / len(recent)
+        return out
+
     def update_eta(self):
+        self.update_stage()
         avg = self.average_seconds()
         waiting = sum(self.state_of(i) == self.WAITING for i in self.tree.get_children())
         if not self.running or not self.current or not avg:
             self.eta.configure(text="")
             return
         elapsed = time.time() - (self.file_started or time.time())
-        left = avg * waiting + max(0.0, avg - elapsed)
+        kinds = self.kind_averages()
+        share = sum(k for k, _ in self.kinds) / len(self.kinds) if self.kinds else None
+        if share is not None and "speech" in kinds and "subs" in kinds:
+            per_file = share * kinds["speech"] + (1 - share) * kinds["subs"]
+        else:
+            per_file = avg
+        left = per_file * waiting + max(0.0, avg - elapsed)
         end = time.strftime("%H:%M", time.localtime(time.time() + left))
-        self.eta.configure(text=tr('do końca ok. {0} (ok. {1})', fmt_duration(left), end))
+        text = tr('do końca ok. {0} (ok. {1})', fmt_duration(left), end)
+        if "speech" in kinds and "subs" in kinds:
+            text += tr(' · plik ze słuchu ~{0}, z napisami ~{1}', fmt_duration(kinds["speech"]), fmt_duration(kinds["subs"]))
+        self.eta.configure(text=text)
+
+    STUCK_AFTER = 45 * 60                     # X6: tyle bez żadnego komunikatu = plik stoi -> powiadomienie
+
+    def update_stage(self):
+        """X6: pasek etapu — czas od ostatniego komunikatu; po STUCK_AFTER jednorazowe powiadomienie."""
+        if not self.running or not self.current:
+            return
+        quiet = time.time() - getattr(sys.stdout, "last_text_at", time.time())
+        base = self.progress_base or self.tree.set(self.current, 'file') if self.tree.exists(self.current) else ""
+        self.file_progress.configure(text=base + (tr(' · ostatni komunikat {0} temu', fmt_duration(quiet))
+                                                  if quiet >= 60 else ""))
+        if quiet >= self.STUCK_AFTER and self.stuck_alerted != self.current:
+            self.stuck_alerted = self.current
+            name = self.tree.set(self.current, 'file')
+            text = tr('{0}: brak postępu od {1} — sprawdź dziennik', name, fmt_duration(quiet))
+            print(tr('\n    UWAGA: {0}', text))
+            topic = self.ntfy_topic.get().strip()
+            if self.notify_toast.get() or topic:
+                threading.Thread(target=notify, args=(tr('MKV Translator: plik stoi'), text, topic or None,
+                                                      self.notify_toast.get()), daemon=True).start()
 
     def queue_finished(self):
         """Powiadomienie po zakończeniu kolejki albo jej zatrzymaniu przez awarię (nie po ręcznym Stop)."""
@@ -1272,6 +1527,260 @@ class QueueApp:
             if folder.exists():
                 os.startfile(folder)
 
+    def requeue_same_reason(self):
+        """X16: wszystkie pliki z błędem o tej samej przyczynie (bez nazw plików i liczb) wracają do kolejki."""
+        from tkinter import messagebox
+        selected = [i for i in self.tree.selection() if self.reasons.get(i)]
+        if not selected:
+            messagebox.showinfo("MKV Translator", tr('Zaznacz plik ze stanem „Błąd” — przyczyna jest zapisywana od wersji 1.15.'))
+            return
+        key = reason_key(self.reasons[selected[0]])
+        same = [i for i in self.tree.get_children() if i != self.current and self.state_of(i) == "Błąd"
+                and reason_key(self.reasons.get(i, "")) == key]
+        if not messagebox.askyesno("MKV Translator", tr('Przyczyna: {0}\n\nPonowić {1} plików z tą przyczyną?', key, len(same))):
+            return
+        for item in same:
+            self.reasons.pop(item, None)
+            self.set_state(item, self.WAITING)
+        self.update_status()
+
+    def show_reason(self, event=None):
+        """X16: przyczyna błędu zaznaczonego pliku w pasku stanu."""
+        selected = self.tree.selection()
+        if len(selected) == 1 and self.state_of(selected[0]) == "Błąd" and self.reasons.get(selected[0]):
+            self.status.configure(text=tr('Przyczyna błędu: {0}', self.reasons[selected[0]][:200]))
+
+    def glossary_dialog(self):
+        """X16: słowniczek serialu zaznaczonego pliku — imiona, postacie i ustawienia tylko dla tego serialu."""
+        from tkinter import messagebox
+        path = self.selected_path()
+        if path is None:
+            messagebox.showinfo("MKV Translator", tr('Zaznacz w kolejce plik z serialu.'))
+            return
+        OUT["code"] = TARGET_CHOICES.get(untr(self.target.get(), TARGET_CHOICES), "pl")
+        gpath = glossary_file(path)
+        data = load_glossary_data(gpath)
+        names = {k: dict(v) for k, v in (data.get("imiona") or {}).items()}
+        cards = {k: dict(v) for k, v in (data.get("postacie") or {}).items()}
+        settings = clean_series_settings(data.get("ustawienia"))
+        tk, ttk = self.tk, self.ttk
+        win = tk.Toplevel(self.root)
+        win.title(tr('Słowniczek serialu: {0}', gpath.stem))
+        win.geometry(f"{self.px(980)}x{self.px(600)}")
+        win.transient(self.root)
+        frame = ttk.Frame(win, padding=10)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=str(gpath), foreground="#6b7280").pack(anchor="w")
+        book = ttk.Notebook(frame)
+        book.pack(fill="both", expand=True, pady=(6, 0))
+
+        def table_tab(title, columns, rows, fields):
+            """Zakładka z tabelą i polami edycji zaznaczonego wiersza; rows: {klucz: słownik}."""
+            tab = ttk.Frame(book, padding=6)
+            book.add(tab, text=title)
+            table = ttk.Treeview(tab, columns=[c for c, _, _ in columns], show="headings", selectmode="browse")
+            for col, text, width in columns:
+                table.heading(col, text=text)
+                table.column(col, width=self.px(width), stretch=col == columns[-1][0])
+            scroll = ttk.Scrollbar(tab, command=table.yview)
+            table.configure(yscrollcommand=scroll.set)
+            edit = ttk.Frame(tab)
+            edit.pack(side="bottom", fill="x", pady=(6, 0))
+            scroll.pack(side="right", fill="y")
+            table.pack(fill="both", expand=True)
+            vars_ = {}
+            for n, (field, label, kind) in enumerate(fields):
+                ttk.Label(edit, text=label).grid(row=0, column=2 * n, sticky="w", padx=(0, 4))
+                var = tk.BooleanVar() if kind == "bool" else tk.StringVar()
+                vars_[field] = var
+                if kind == "bool":
+                    ttk.Checkbutton(edit, variable=var).grid(row=0, column=2 * n + 1, padx=(0, 10))
+                elif isinstance(kind, tuple):
+                    ttk.Combobox(edit, textvariable=var, values=kind, width=4, state="readonly").grid(
+                        row=0, column=2 * n + 1, padx=(0, 10))
+                else:
+                    ttk.Entry(edit, textvariable=var, width=kind).grid(row=0, column=2 * n + 1, padx=(0, 10))
+
+            def refresh():
+                table.delete(*table.get_children())
+                for key in sorted(rows, key=str.lower):
+                    table.insert("", "end", iid=key, values=[key] + [rows[key].get(f, "") if f != "zablokuj" else
+                                                                    ("✓" if rows[key].get(f) else "") for f, _, _ in fields])
+
+            def pick(event=None):
+                sel = table.selection()
+                if sel:
+                    for field, _, kind in fields:
+                        vars_[field].set(bool(rows[sel[0]].get(field)) if kind == "bool" else rows[sel[0]].get(field, ""))
+
+            def apply():
+                sel = table.selection()
+                if not sel:
+                    return
+                entry = rows[sel[0]]
+                for field, _, kind in fields:
+                    value = vars_[field].get()
+                    if kind == "bool":
+                        entry[field] = bool(value)
+                    elif str(value).strip():
+                        entry[field] = str(value).strip()
+                    else:
+                        entry.pop(field, None)
+                refresh()
+                table.selection_set(sel[0])
+
+            def delete():
+                sel = table.selection()
+                if sel and messagebox.askyesno("MKV Translator", tr('Usunąć „{0}” ze słowniczka?', sel[0]), parent=win):
+                    rows.pop(sel[0], None)
+                    refresh()
+
+            ttk.Button(edit, text=tr('Zmień zaznaczony'), command=apply).grid(row=0, column=2 * len(fields), padx=(6, 4))
+            ttk.Button(edit, text=tr('Usuń'), command=delete).grid(row=0, column=2 * len(fields) + 1)
+            table.bind("<<TreeviewSelect>>", pick)
+            refresh()
+
+        table_tab(tr('Imiona'), [("key", tr("rdzeń z oryginału"), 220), ("pisownia", tr("pisownia"), 200),
+                                 ("plec", tr("płeć"), 60), ("zablokuj", tr("zablokuj"), 80)], names,
+                  [("pisownia", tr("pisownia"), 24), ("plec", tr("płeć"), ("", "K", "M")), ("zablokuj", tr("zablokuj"), "bool")])
+        table_tab(tr('Postacie'), [("key", tr("postać"), 200), ("plec", tr("płeć"), 60), ("opis", tr("opis"), 260),
+                                   ("zwroty", tr("zwroty (ty / Pan)"), 260), ("zablokuj", tr("zablokuj"), 80)], cards,
+                  [("plec", tr("płeć"), ("", "K", "M")), ("opis", tr("opis"), 26), ("zwroty", tr("zwroty"), 26),
+                   ("zablokuj", tr("zablokuj"), "bool")])
+        tab = ttk.Frame(book, padding=10)
+        book.add(tab, text=tr('Ustawienia serialu'))
+        ttk.Label(tab, text=tr('Puste pole = ustawienie z okna programu. Ustawienia działają dla wszystkich plików tego serialu, także w trybie pracy ciągłej.'),
+                  wraplength=900, justify="left").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        svars = {}
+        for n, (key, label) in enumerate((("asr", tr("rozpoznawanie mowy")), ("source", tr("język oryginału")),
+                                          ("lektor", tr("lektor")), ("voice", tr("głos lektora")),
+                                          ("tts_model", tr("model ElevenLabs")), ("diarize", tr("mówcy (pyannote)")),
+                                          ("separate", tr("oddzielanie głosu (Demucs)"))), 1):
+            ttk.Label(tab, text=label).grid(row=n, column=0, sticky="w", pady=2)
+            allowed = SERIES_KEYS[key]
+            current = settings.get(key)
+            if allowed is None:
+                var = tk.StringVar(value=current or "")
+                ttk.Entry(tab, textvariable=var, width=50).grid(row=n, column=1, sticky="w")
+            else:
+                choices = [tr("(z okna)")] + [tr("bez lektora") if v == "" else str(v) for v in allowed]
+                var = tk.StringVar(value=tr("(z okna)") if current is None else
+                                   (tr("bez lektora") if current == "" else str(current)))
+                ttk.Combobox(tab, textvariable=var, values=choices, width=24, state="readonly").grid(row=n, column=1, sticky="w")
+            svars[key] = var
+
+        def save():
+            new = {}
+            for key, var in svars.items():
+                value, allowed = var.get(), SERIES_KEYS[key]
+                if value in ("", tr("(z okna)")):
+                    continue
+                if value == tr("bez lektora"):
+                    new[key] = ""
+                elif allowed and isinstance(allowed[0], bool):
+                    new[key] = value == "True"
+                else:
+                    new[key] = value
+            save_glossary(gpath, names, postacie=cards, ustawienia=clean_series_settings(new) or {})
+            print(tr('Zapisano słowniczek serialu: {0}', gpath))
+            win.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(8, 0))
+        ttk.Button(buttons, text=tr('Zapisz'), command=save).pack(side="right")
+        ttk.Button(buttons, text=tr('Anuluj'), command=win.destroy).pack(side="right", padx=6)
+
+    def coverage_dialog(self):
+        """X16: ile plików każdego serialu ma już polskie napisy — z folderów dodanych do kolejki albo wybranego."""
+        from tkinter import filedialog, messagebox
+        roots = sorted({r for r in self.roots.values() if r and Path(r).is_dir()})
+        if not roots:
+            folder = filedialog.askdirectory(title=tr('Wybierz folder biblioteki'), initialdir=self.start_dir())
+            if not folder:
+                return
+            roots = [folder]
+        OUT["code"] = TARGET_CHOICES.get(untr(self.target.get(), TARGET_CHOICES), "pl")
+        tk, ttk = self.tk, self.ttk
+        win = tk.Toplevel(self.root)
+        win.title(tr('Pokrycie biblioteki'))
+        win.geometry(f"{self.px(1000)}x{self.px(560)}")
+        win.transient(self.root)
+        frame = ttk.Frame(win, padding=10)
+        frame.pack(fill="both", expand=True)
+        info = ttk.Label(frame, text=tr('Liczę pliki w {0} folderach...', len(roots)))
+        info.pack(anchor="w", pady=(0, 6))
+        table = ttk.Treeview(frame, columns=("series", "files", "done", "pct", "check"), show="headings", selectmode="extended")
+        for col, text, width, stretch in (("series", tr("Serial"), 560, True), ("files", tr("plików"), 70, False),
+                                          ("done", tr("z napisami"), 90, False), ("pct", "%", 60, False),
+                                          ("check", tr("do sprawdzenia"), 110, False)):
+            table.heading(col, text=text)
+            table.column(col, width=self.px(width), stretch=stretch)
+        scroll = ttk.Scrollbar(frame, command=table.yview)
+        table.configure(yscrollcommand=scroll.set)
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="bottom", fill="x", pady=(8, 0))
+        scroll.pack(side="right", fill="y")
+        table.pack(fill="both", expand=True)
+        rows = {}
+
+        def show(groups):
+            if not win.winfo_exists():
+                return
+            files = sum(g["files"] for g in groups.values())
+            done = sum(g["done"] for g in groups.values())
+            info.configure(text=tr('{0} seriali, {1} plików, z polskimi napisami {2} ({3}%). Zaznacz seriale i dodaj brakujące pliki do kolejki.',
+                                   len(groups), files, done, round(100 * done / max(1, files))))
+            for series, g in sorted(groups.items(), key=lambda kv: (kv[1]["done"] / max(1, kv[1]["files"]), str(kv[0]))):
+                item = table.insert("", "end", values=(str(series), g["files"], g["done"],
+                                                        round(100 * g["done"] / max(1, g["files"])), g["check"] or ""))
+                rows[item] = g
+
+        def work():
+            groups = library_coverage(roots)
+            self.root.after(0, lambda: show(groups))
+
+        def add_missing():
+            missing = [str(f) for item in table.selection() for f in rows[item]["missing"]]
+            if not missing:
+                messagebox.showinfo("MKV Translator", tr('Zaznaczone seriale nie mają plików bez napisów.'), parent=win)
+                return
+            self.add(missing)
+            win.destroy()
+
+        threading.Thread(target=work, daemon=True).start()
+        ttk.Button(buttons, text=tr('Dodaj brakujące do kolejki'), command=add_missing).pack(side="left")
+        ttk.Button(buttons, text=tr('Zamknij'), command=win.destroy).pack(side="right")
+
+    def selected_path(self):
+        selected = self.tree.selection()
+        return Path(self.tree.set(selected[0], "dir")) / self.tree.set(selected[0], "file") if selected else None
+
+    def open_notes(self):
+        """X7: plik uwag pliku — kwestie słabe wg MetricX, z usterkami albo z niepewnym rozpoznaniem mowy."""
+        from tkinter import messagebox
+        path = self.selected_path()
+        if path is None:
+            return
+        notes = notes_file(path)
+        if notes.exists():
+            os.startfile(notes)
+        else:
+            messagebox.showinfo("MKV Translator", tr('Brak uwag dla tego pliku (powstają przy tłumaczeniu od wersji 1.15).'))
+
+    def open_subtitle_edit(self):
+        """X7: napisy pliku w Subtitle Edit — .pl.srt obok filmu albo sam film (SE czyta napisy z MKV)."""
+        from tkinter import messagebox
+        path = self.selected_path()
+        if path is None:
+            return
+        exe = subtitle_edit_exe()
+        if not exe:
+            messagebox.showinfo("MKV Translator", tr('Nie znaleziono Subtitle Edit. Zainstaluj go ze strony https://www.nikse.dk/subtitleedit (albo ustaw MKV_SUBTITLE_EDIT na ścieżkę do SubtitleEdit.exe).'))
+            return
+        srt = path.with_suffix(f".{OUT['code']}.srt")
+        target = srt if srt.exists() else path
+        subprocess.Popen([exe, str(target)])
+
     def context_menu(self, event):
         row = self.tree.identify_row(event.y)
         if row:
@@ -1281,7 +1790,16 @@ class QueueApp:
 
     # ---- przetwarzanie
 
-    def start(self):
+    def toggle_startup(self):
+        try:
+            set_startup(self.win_start.get())
+            print(tr('Uruchamianie z Windows: {0}', tr('włączone') if self.win_start.get() else tr('wyłączone')))
+        except (ImportError, OSError) as e:
+            self.win_start.set(startup_enabled())
+            print(tr('Nie udało się zmienić uruchamiania z Windows: {0}', e))
+
+    def start(self, auto=False):
+        """auto=True: start bez człowieka przy komputerze (autostart) — przerwane pliki wznawiają się bez pytania."""
         if self.running:
             return
         # Start ponawia przerwane, a gdy nic nie czeka — także błędne i pominięte.
@@ -1289,7 +1807,9 @@ class QueueApp:
         items = self.tree.get_children()
         interrupted = [i for i in items if self.state_of(i) == "Przerwano"]
         if interrupted:
-            answer = self.ask_resume(len(interrupted))
+            answer = True if auto else self.ask_resume(len(interrupted))
+            if auto:
+                print(tr('Autostart: wznawiam przerwane pliki ({0}) od miejsca przerwania.', len(interrupted)))
             if answer is None:
                 return
             for item in interrupted:
@@ -1337,24 +1857,31 @@ class QueueApp:
         waiting = [i for i in self.tree.get_children() if self.state_of(i) == self.WAITING]
         item = max(waiting, key=lambda i: self.prios.get(i, 0)) if waiting else None
         if item is None or cancel.is_set():
+            if self.mux_pending:              # X5: plik składa się jeszcze w tle — koniec kolejki po nim
+                self.current = None
+                self.file_progress.configure(text=tr('składanie MKV w tle — czekam na koniec'))
+                return
             self.running, self.current = False, None
             self.start_btn.configure(state="normal")
             self.stop_btn.configure(state="disabled")
             print(tr('\nZatrzymano.') if cancel.is_set() else tr('\nKolejka zakończona.'))
             self.file_progress.configure(text="")
             stop_helper()                     # karta graficzna wolna (np. dla gry), gdy kolejka nie pracuje
+            keep_awake(False)
             self.queue_finished()
             self.update_status()
             self.update_eta()
             return
+        keep_awake(True)
         self.current = item
         self.file_started = time.time()
-        self.file_progress.configure(text=tr('{0} — start', self.tree.set(item, 'file')))
+        self.progress_base = tr('{0} — start', self.tree.set(item, 'file'))
+        self.file_progress.configure(text=self.progress_base)
         self.set_state(item, self.RUNNING)
         self.tree.see(item)
         self.update_status()
         mkv = Path(self.tree.set(item, "dir")) / self.tree.set(item, "file")
-        lektor = {"Piper": "piper", "XTTS-v2": "xtts"}.get(self.lektor.get())
+        lektor = {"Piper": "piper", "XTTS-v2": "xtts", "VoxCPM2": "voxcpm"}.get(self.lektor.get())
         tts_model = ELEVEN_MODELS.get(self.lektor.get())
         if tts_model:
             lektor = "elevenlabs"             # głos: gotowy z listy albo wpisany identyfikator/nazwa z konta
@@ -1383,16 +1910,75 @@ class QueueApp:
         self.move_flag = self.move_done.get()
         threading.Thread(target=self.work, args=(item, mkv, args, self.model.get().strip(), self.safe_parallel()), daemon=True).start()
 
+    def upcoming_speech(self, item, args):
+        """X5: bieżący plik i następne oczekujące, które pójdą do rozpoznawania mowy (najwyżej PHASE_FILES)."""
+        order = [item] + [i for i in self.tree.get_children() if i != item and self.state_of(i) == self.WAITING
+                          and not self.modes.get(i)]
+        found = []
+        for i in order[:PHASE_FILES * 3]:     # sprawdzamy tylko najbliższe pliki — test jest tani, ale nie darmowy
+            path = Path(self.tree.set(i, "dir")) / self.tree.set(i, "file")
+            if needs_speech(path, args):
+                found.append(path)
+            elif i == item:
+                return []                     # bieżący plik ma napisy — zwykły przebieg
+            if len(found) >= PHASE_FILES:
+                break
+        return found if len(found) > 1 else []
+
     def work(self, item, mkv, args, model, parallel):
+        jobs, background = [], False
         try:
             if self.engine is None or self.engine.model != model:
                 self.engine = OllamaEngine(model)
             self.engine.parallel = parallel
-            state = process(mkv, args, self.engine)
-            if state in self.FINISHED:
+            phase = self.phase.get()
+            if phase and not args.force and not args.restart:
+                batch = self.upcoming_speech(item, args)
+                if batch:
+                    prerecognize(batch, args, self.engine)
+            translate_mkv.MUX_LATER = jobs.append if phase else None
+            translate_mkv.SPEECH_USED["file"] = False
+            try:
+                state = process(mkv, args, self.engine)
+            finally:
+                translate_mkv.MUX_LATER = None
+            self.hang_streak = 0              # X3: plik przeszedł — kolejne zawieszenie znów dotyczy jednego pliku
+            self.last_kind = translate_mkv.SPEECH_USED["file"]
+            if jobs:                          # X5: składanie w tle, a okno już bierze następny plik
+                background = True
+                self.mux_pending += 1
+                self.events.put(("muxing", item, state))
+                self.mux_pool.submit(self.run_mux, item, mkv, jobs[0], state)
+            elif state in self.FINISHED:
                 self.finish_move(item, mkv)
         except Cancelled:
             state = "Przerwano"
+        except TransientError as e:
+            # chwilowa awaria karty/Ollamy: nowy proces audio, przerwa i ponowienie pliku zamiast stopu na całą noc
+            tries = self.transient_retries[item] = self.transient_retries.get(item, 0) + 1
+            if tries > TRANSIENT_RETRIES and isinstance(e, HangError) and not self.hang_streak:
+                # X3: zawiesza się ten jeden plik (np. uszkodzony dźwięk) — „Błąd” i następny plik, bez stopu kolejki
+                print(tr('    BŁĄD: {0}\n    Plik zawiesza się {1} razy z rzędu — pomijam go, kolejka idzie dalej.', e, tries))
+                stop_helper()
+                self.hang_streak = 1
+                self.reasons[item] = str(e)              # X16: przyczyna do „Ponów wszystkie z tą przyczyną”
+                state = "Błąd"
+            elif tries > TRANSIENT_RETRIES:
+                print(tr('    BŁĄD: {0}\n    Ten sam błąd {1} razy z rzędu — zatrzymuję kolejkę (po naprawie wystarczy Start).',
+                         e, tries))
+                self.stop_reason = str(e)
+                cancel.set()
+                state = "Przerwano"
+            else:
+                print(tr('    chwilowy błąd ({0}) — restart procesu audio, ponowienie pliku za {1} s (próba {2} z {3})',
+                         e, TRANSIENT_PAUSE, tries, TRANSIENT_RETRIES))
+                stop_helper()
+                state = self.WAITING
+                self.modes[item] = "resume"
+                for _ in range(TRANSIENT_PAUSE):  # przerwa z możliwością Stop
+                    if cancel.wait(1):
+                        state = "Przerwano"
+                        break
         except ToolDown as e:
             # awaria Ollamy/środowiska audio dotyczy wszystkich plików — kolejka staje, zamiast oznaczać je jako błędne
             print(tr('    BŁĄD: {0}\n    Zatrzymuję kolejkę — po naprawie wystarczy Start (plik zostanie wznowiony).', e))
@@ -1404,6 +1990,7 @@ class QueueApp:
             tries = self.net_retries[item] = self.net_retries.get(item, 0) + 1
             if not network_path(mkv) or tries > 3:
                 print(tr('    BŁĄD: {0}: {1}', type(e).__name__, e))
+                self.reasons[item] = str(e)              # X16: przyczyna do „Ponów wszystkie z tą przyczyną”
                 state = "Błąd"
             else:
                 print(tr('    błąd zapisu/odczytu w sieci ({0}) — wznowię plik po powrocie połączenia', e))
@@ -1421,13 +2008,28 @@ class QueueApp:
                     state = "Przerwano"
         except FatalError as e:
             print(tr('    BŁĄD: {0}', e))
+            self.reasons[item] = str(e)              # X16: przyczyna do „Ponów wszystkie z tą przyczyną”
             state = "Błąd"
         except Exception as e:  # nieprzewidziany błąd nie może zatrzymać kolejki
             import traceback
             print(tr('    BŁĄD: {0}: {1}', type(e).__name__, e))
             print(traceback.format_exc())     # pełny ślad w dzienniku — inaczej nie da się znaleźć przyczyny
+            self.reasons[item] = str(e)              # X16: przyczyna do „Ponów wszystkie z tą przyczyną”
             state = "Błąd"
-        self.events.put(("done", item, state))
+        if not background:
+            self.events.put(("done", item, state))
+
+    def run_mux(self, item, mkv, job, state):
+        """X5: składanie MKV jednego pliku w tle (po jednym naraz); po nim przeniesienie do „skonczone”."""
+        try:
+            job()
+            if state in self.FINISHED:
+                self.finish_move(item, mkv)
+        except Exception as e:                # w tym FatalError z ffmpeg/mkvmerge — oryginał zostaje bez zmian
+            print(tr('    BŁĄD składania w tle ({0}): {1}', mkv.name, e))
+            self.reasons[item] = str(e)              # X16: przyczyna do „Ponów wszystkie z tą przyczyną”
+            state = "Błąd"
+        self.events.put(("muxed", item, state))
 
     def poll(self):
         import queue
@@ -1457,6 +2059,25 @@ class QueueApp:
                         self.update_status()
                 elif event[0] == "pull":
                     self.pull_progress(*event[1:])
+                elif event[0] == "muxing":
+                    if self.tree.exists(event[1]):
+                        self.set_state(event[1], self.MUXING)
+                    took = time.time() - (self.file_started or time.time())
+                    if took > 20:
+                        self.durations.append(took)
+                        self.kinds.append((self.last_kind, took))
+                    self.save_queue()
+                    self.next()
+                elif event[0] == "muxed":
+                    self.mux_pending -= 1
+                    if self.tree.exists(event[1]):
+                        self.set_state(event[1], event[2])
+                    self.forced.discard(event[1])
+                    self.save_queue()
+                    if self.running and self.current is None:
+                        self.next()           # kolejka czekała już tylko na składanie w tle
+                    else:
+                        self.update_status()
                 elif event[0] == "checked":
                     self.running = False
                     self.start_btn.configure(state="normal")
@@ -1469,6 +2090,7 @@ class QueueApp:
                     took =time.time() - (self.file_started or time.time())
                     if event[2] in self.FINISHED and took > 20:   # szybkie pominięcia zaniżałyby średnią
                         self.durations.append(took)
+                        self.kinds.append((self.last_kind, took))
                     self.save_queue()
                     self.next()
         except queue.Empty:
@@ -1485,7 +2107,8 @@ class QueueApp:
         found = self.PROGRESS_RE.findall(text)
         if found and self.current and self.tree.exists(self.current):
             what, done, total = found[-1]
-            self.file_progress.configure(text=f"{self.tree.set(self.current, 'file')} — {what} {done}/{total}")
+            self.progress_base = f"{self.tree.set(self.current, 'file')} — {what} {done}/{total}"
+            self.file_progress.configure(text=self.progress_base)
         self.log.configure(state="normal")
         first, *rest = text.split("\r")
         self.log.insert("end", first)
@@ -1496,12 +2119,17 @@ class QueueApp:
         self.log.configure(state="disabled")
 
     def close(self):
+        if self.mux_pending and not self.running:
+            from tkinter import messagebox
+            if not messagebox.askyesno("MKV Translator", tr('Plik MKV składa się jeszcze w tle. Zamknąć mimo to? (oryginał zostanie bez zmian, a plik złoży się przy następnym starcie)')):
+                return
         if self.running:
             from tkinter import messagebox
             if not messagebox.askyesno("MKV Translator", tr('Tłumaczenie trwa. Przerwać i zamknąć?')):
                 return
         self.save_queue()
         stop_helper()                         # proces audio z modelami w pamięci karty
+        keep_awake(False)
         self.root.destroy()
 
 

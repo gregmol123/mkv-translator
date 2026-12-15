@@ -9,9 +9,9 @@ Tłumaczy napisy filmów i seriali (rosyjskie, angielskie, ukraińskie) na **pol
 - **Źródła napisów:** ścieżki tekstowe w MKV/MP4 (SRT, ASS), telegazeta w plikach TS, napisy graficzne PGS (OCR, EasyOCR), osobne pliki napisów obok filmu.
 - **Brak napisów:** rozpoznawanie mowy z dźwięku — dla rosyjskiego GigaAM v3 i Whisper large-v3 naraz, dla innych języków Whisper, opcjonalnie z oddzieleniem głosu od muzyki (Demucs, BS-RoFormer) i rozpoznawaniem mówców (pyannote).
 - **Jakość:** kontrola każdego pliku (resztki języka źródłowego, zapętlenia, długość, tempo czytania), automatyczna naprawa podejrzanych kwestii drugim modelem, raport `raport_jakosci.csv`, słowniczek imion wspólny dla całego serialu.
-- **Lektor (opcjonalnie):** polska ścieżka lektora z Piper, XTTS-v2 albo ElevenLabs (chmura, klucz w `ELEVENLABS_API_KEY`) nałożona na przyciszony oryginał; przycisk „Odsłuchaj” odtwarza krótką próbkę wybranego głosu.
+- **Lektor (opcjonalnie):** polska ścieżka lektora z Piper, XTTS-v2, VoxCPM2 albo ElevenLabs (chmura, klucz w `ELEVENLABS_API_KEY`) nałożona na przyciszony oryginał; przycisk „Odsłuchaj” odtwarza krótką próbkę wybranego głosu.
 - **Kolejka w oknie:** wznawianie przerwanych plików, szacowany czas końca, powiadomienia (Windows, telefon przez ntfy), wybór ścieżki napisów dla pliku, pobieranie modeli Ollamy, zmiana równoległości Ollamy.
-- **Serwer:** tryb pracy ciągłej (`--watch`) i gotowy kontener dla Unraid — program na serwerze, Ollama na komputerze z kartą graficzną.
+- **Serwer:** tryb pracy ciągłej (`--watch`) i gotowy kontener dla Unraid — program na serwerze, Ollama na komputerze z kartą graficzną. Plik musi leżeć bez zmian 10 min (`--settle`), folder z plikiem `.nie_tlumacz` jest pomijany razem z podfolderami, a po przebiegu program odświeża bibliotekę Plex (`PLEX_URL`, `PLEX_TOKEN`, opcjonalnie `MKV_PLEX_PATH_MAP="Y:\=/mnt/user/"`). Nowa ścieżka napisów nazywa się „Polski (AI)” (`MKV_AI_MARK=0` — samo „Polski”).
 
 ## Jak to działa
 
@@ -38,7 +38,7 @@ flowchart TD
 5. **Kontrola i naprawa.** MetricX-24 ocenia każdą kwestię bez wzorca (0 = idealnie, 25 = źle). Kwestie z wynikiem ≥ 8 i te, które zostały w języku źródłowym, poprawia drugi model. Dalej: jedna pisownia imion w całym serialu, polskie normy zapisu („…”, cudzysłowy, myślniki, godziny 14.30), czasy wyświetlania i tempo czytania (do 17 znaków na sekundę; zbyt szybkie kwestie są skracane).
 6. **Ocena pliku.** Stan „Gotowe” albo „Do sprawdzenia” i wiersz w `raport_jakosci.csv`.
 7. **Zapis.** mkvmerge dokłada polską ścieżkę jako domyślną; rozdziały, czcionki i flagi ścieżek zostają. Zanim nowy plik zastąpi oryginał, program sprawdza długość, ścieżki, rozdziały, załączniki i flagi. Opcjonalnie zostaje kopia oryginału na kilka dni.
-8. **Lektor (opcja).** Piper, XTTS-v2 albo ElevenLabs czyta polski tekst; oryginał cichnie, gdy lektor mówi.
+8. **Lektor (opcja).** Piper, XTTS-v2, VoxCPM2 albo ElevenLabs czyta polski tekst; oryginał cichnie, gdy lektor mówi.
 
 ### Które rozpoznawanie mowy jest najlepsze
 
@@ -53,6 +53,8 @@ Pomiar na 6 rosyjskich odcinkach z wzorcowymi napisami; odsetek błędnie rozpoz
 | GigaAM v3 + Demucs | 13,1% |
 | Parakeet, Silero VAD v6, BS-RoFormer | bez poprawy |
 
+GigaAM v4 (wybór „GigaAM-v4” albo „GigaAM-v4+Whisper”): w osobnym pomiarze na 3 odcinkach z trudnym dźwiękiem v4 z Demucsem miał WER 25,0% wobec 24,3% dla GigaAM v3 + Whisper, ale liczył ponad 2× szybciej (54 s wobec 176 s). Domyślne ustawienie zostaje bez zmian.
+
 Tłumaczenie: w ocenie MetricX na 360 kwestiach `gemma4:31b` dostała 4,81, a MiLMMT-46-12B 4,58 (lepiej), ale bez kontekstu, słowniczka i streszczenia — domyślny model pozostał bez zmian. Raporty: folder [`reports/`](reports).
 
 ### Modele i narzędzia
@@ -60,17 +62,21 @@ Tłumaczenie: w ocenie MetricX na 360 kwestiach `gemma4:31b` dostała 4,81, a Mi
 | Nazwa | Do czego | Gdzie działa |
 |---|---|---|
 | `gemma4:31b` | główny tłumacz; też streszczenie odcinka i wybór lepszej wersji mowy | Ollama |
-| `translategemma:27b` | poprawianie słabych kwestii (do zmiany w ustawieniach) | Ollama |
+| `translategemma:27b` | opcjonalny model poprawek (domyślnie słabe kwestie poprawia model główny) | Ollama |
 | GigaAM v3 e2e-RNNT | rozpoznawanie rosyjskiej mowy, z interpunkcją | karta graficzna |
+| GigaAM v4 e2e-RNNT (opcja) | szybsze rozpoznawanie rosyjskiej mowy | karta graficzna |
 | Whisper large-v3 (faster-whisper) | rozpoznawanie mowy w każdym języku | karta graficzna |
 | Silero VAD | wykrywanie mowy, cięcie w przerwach | karta graficzna |
 | Demucs / BS-RoFormer | opcjonalne oddzielenie głosu od muzyki | karta graficzna |
 | Qwen3-ForcedAligner | dokładne czasy słów | karta graficzna |
 | pyannote community-1 | opcja: kto mówi (myślniki dialogowe, płeć) | karta graficzna |
 | MetricX-24 XL | ocena jakości tłumaczenia bez wzorca | karta graficzna |
+| Lektor 5.1 | gdy oryginał ma dźwięk 5.1/7.1, ścieżka lektora jest 5.1 (E-AC-3 640 kb/s): lektor w kanale centralnym, pozostałe kanały przyciszane, gdy mówi; nazwa ścieżki podaje silnik, np. „Polski lektor (VoxCPM2, 5.1)”; kwestie za długie do przeczytania skraca model (napisy zostają pełne) | — |
+| VoxCPM2 (opcja) | lokalny lektor: głos opisany słowami albo naśladowany z próbki WAV; każdy klip sprawdza Whisper i nagrywa ponownie, gdy nie zgadza się z napisem; ok. 5 GB, ok. 8 GB VRAM, Apache-2.0 | karta graficzna |
+| CometKiwi (opcja) | druga ocena przy wyborze wersji kwestii; wymaga akceptacji licencji CC BY-NC-SA na huggingface.co i HF_TOKEN | karta graficzna |
 | EasyOCR | odczyt napisów obrazkowych PGS | karta graficzna |
 | Piper / XTTS-v2 | opcjonalny lektor | karta graficzna |
-| ElevenLabs (Multilingual v2, v3, Flash/Turbo v2.5) | opcjonalny lektor | chmura — zużywa znaki z abonamentu ElevenLabs |
+| ElevenLabs (v4, Multilingual v2, v3, Flash/Turbo v2.5) | opcjonalny lektor; 4 kwestie naraz (`MKV_ELEVEN_PARALLEL`), przed startem koszt pliku w kredytach i stop, gdy w abonamencie zostało za mało | chmura — zużywa znaki z abonamentu ElevenLabs |
 | ffmpeg / ffprobe | odczyt ścieżek, dźwięk, miks lektora | narzędzie |
 | mkvmerge (MKVToolNix) | składanie gotowego MKV | narzędzie |
 
@@ -105,13 +111,15 @@ python translate_mkv.py --check
 
 Pełna lista opcji: `python translate_mkv.py --help`.
 
+Osobna Ollama tylko dla programu: ustaw zmienną `OLLAMA_URL=http://127.0.0.1:11435` (dowolny port inny niż 11434). Program sam uruchomi na nim `ollama serve` ze stałym kontekstem (`MKV_NUM_CTX`, domyślnie 8192), więc inne programy korzystające z głównej Ollamy nie spowalniają tłumaczenia i nie wymieniają mu modeli.
+
 ## Rozpoznawanie mówców (opcjonalne)
 
 Opcja „rozpoznawaj mówców” (`--diarize`) używa modelu `pyannote/speaker-diarization-community-1`, który na Hugging Face wymaga zaakceptowania warunków. Załóż konto, zaakceptuj warunki na stronie modelu, utwórz token z prawem odczytu i zapisz go jako zmienną środowiskową użytkownika `HF_TOKEN`. Bez tokenu program pomija ten krok.
 
 ## Unraid
 
-Folder `unraid/`: skopiuj go na serwer razem z `translate_mkv.py` i `ui_en.py`, ustaw adres Ollamy i foldery w `ustawienia.sh`, potem w terminalu Unraid:
+Folder `unraid/`: skopiuj go na serwer razem z `translate_mkv.py`, `subtitles.py` i `ui_en.py`, uruchom raz `zainstaluj.sh` — utworzy `ustawienia.sh` z przykładu `ustawienia.przyklad.sh`; wpisz tam adres Ollamy i foldery, potem w terminalu Unraid:
 
 ```bash
 bash /mnt/user/system/mkv-translator/zainstaluj.sh

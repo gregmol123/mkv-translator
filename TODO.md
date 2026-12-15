@@ -1,82 +1,69 @@
 # Plan prac — MKV Translator
 
-Stan na 21.11.2026, 21:26. Źródło: raport `reports/Ulepszenia MKV Translatora.md`. Wysiłek mojej pracy: S do godziny, M pół dnia, L dzień lub więcej. Koszt: 0 zł (wszystko lokalnie).
+Stan na 14.12.2026. Źródło: raport `reports/Rozwój MKV Translator 2026.md` (badanie + rada AI). Czas: moja praca (S do pół dnia, M do dwóch dni, L więcej). Koszt: 0 zł, wszystko lokalnie, chyba że napisano inaczej. Limit Claude: ile zużyje z limitu subskrypcji (mały / średni / duży).
+
+Kolejność: najpierw widoczność i odporność kolejki (N1–N4), bo bez znaczników czasu w dzienniku nie da się zmierzyć reszty; potem wydajność i jakość.
 
 ## Zrobione
 
-- [x] Raport „Ulepszenia MKV Translatora” (badania + opinia Qwena + audyt kodu) — reports/Ulepszenia MKV Translatora.md
-- [x] CHANGELOG.md, CONTRIBUTING.md, docs/ARCHITEKTURA.md
-- [x] Wersja 1.1: język mowy z próbki dźwięku zamiast z oznaczenia ścieżki — GitHub v1.1
-- [x] Z1: zaczynamy od Etapu 1 (szybkie poprawki); A4 czeka na decyzję Z3 — 21.11
-- [x] Etap 1 bez A4 zrobiony (A1–A3, A5–A12): filtr halucynacji, flagi ścieżek, zapis atomowy, pamięć karty, limity czasu, ślad błędów, język z 8 próbek (Shef 01: ru 92%), słowniczek w poleceniu, schemat JSON, tempo 17/20 zn/s, kanał centralny do Demucsa; testy OK, .exe przebudowany, bez wydania — 21.11
-- [x] A4 i Z3: kopia .orig.mkv jako opcja (domyślnie wyłączona, 7 dni po włączeniu, na tym samym dysku co film; Unraid: KOPIA_DNI); kasowane tylko kopie programu; testy OK — 21.11
-- [x] C1: kontekst z 4 kwestiami po partii i 5 gotowymi parami tłumaczeń; próba na 90 kwestiach Shef 15 (gemma4:26b, 17 s) OK — 21.11
-- [x] C2: streszczenie odcinka raz na plik w poleceniu dla modelu; próba Shef 15: 547 kwestii, 9 s, trafne postaci i formy ty/Pan — 21.11
-- [x] Z2: 6 odcinków z rosyjskimi napisami (Chyornaya grafinya, Gorkij 53, Poluraspad po 2) w M:\!TEMP\B1 — 21.11
-- [x] B1: pomiar 6 odcinków × 2 fragmenty × 4 ustawienia (3479 słów wzorca, 7 min): błąd słów GigaAM 15,2%, GigaAM+Demucs 13,3%, Whisper 12,6%, Whisper+Demucs 15,1%; czasy kwestii GigaAM ~150 ms, Whisper ~290 ms; lepszy z pary GigaAM+Demucs/Whisper na fragment dałby 10,6% → B8 ma sens (reports/asr_bench 2026-11-21 1658.md) — 21.11
-- [x] B8 (pierwsza wersja): GigaAM + Whisper naraz, rozbieżne kwestie rozstrzyga model językowy; pomiar na 12 fragmentach: 13,0% wobec 13,0% GigaAM+Demucs — bez zysku, 2,6× wolniej; zostaje jako opcja eksperymentalna, domyślne ustawienie bez zmian — 21.11
-- [x] Etap 2, pomiary na 12 fragmentach (błąd słów; obecne GigaAM+Demucs 13,1%): B2 GigaAM v3 RNNT 11,9% (bez interpunkcji), Multilingual 14,8%; B3 cięcie w ciszy 13,5%; B5 Silero v6 13,5%; B6 BS-RoFormer 14,1% (3,6× wolniej), domieszka oryginału 14,9% — bez zysku, zostają jako opcje; B4 nowy podział na kwestie (normy Netflix PL) w użyciu, błąd bez zmian; B7 pewność kwestii w raporcie jakości; B9 RNNT + interpunkcja z modelu językowego 12,0% (opcja GigaAM-RNNT); B10 wyrównanie czasów: Whisper 275→153 ms; B11 Whisper w partiach 12,1% i 9× szybciej — domyślne dla Whispera razem z wyrównaniem; Parakeet 20% (słaby dla rosyjskiego) — 21.11
-- [x] B8 wersja 2: dwa pełne zapisy (GigaAM + Whisper w partiach z wyrównaniem), model językowy wybiera lepszy na każdą minutę — 10,8% wobec 13,2%, czasy 123 ms, mniej widm; domyślny silnik „GigaAM+Whisper” (ok. 3,5× dłuższe rozpoznawanie) — 21.11
-- [x] B12: rozpoznawanie mówców pyannote community-1 (token HF_TOKEN), myślniki dialogowe, płeć z wysokości głosu w poleceniu dla tłumacza; próba Gorkij 53: 6 mówców (1 K, 5 M) — 21.11
-- [x] Etap 3: C3 płeć z form rosyjskich + pole plec w słowniczku; C4 polskie normy zapisu; C5 MetricX-24 XL (dobre 2,0–2,5, złe 13) z naprawą ≥ 8; C7 tłumaczenie zdaniami przy rozpoznanej mowie (MetricX 5,21 wobec 5,59) — 21.11
-- [x] C6: gemma4:31b 4,81 vs MiLMMT-46-12B 4,58 (MetricX, 360 kwestii), MiLMMT 2× szybszy, ale bez kontekstu i słowniczka, a MetricX może go faworyzować — domyślny model bez zmian; wersja 1.5 — 21.11
+- [x] Etapy 1–4 z raportu „Ulepszenia MKV Translatora” (A1–A12, B1–B12, C1–C7, D1–D5) — 21.11
+- [x] Wydania 1.1–1.13 (ostatnie: lektor ElevenLabs, 5.1 z pustym środkiem, wznawianie po błędzie sieci) — GitHub v1.13
+- [x] Przycisk „Odsłuchaj” próbki lektora (w kodzie, czeka na wydanie 1.14) — 08.12
+- [x] Raport „Rozwój MKV Translator 2026” (6 obszarów: tłumaczenie i QE, rozpoznawanie mowy, lektor, wydajność GPU, podobne narzędzia, przegląd kodu) — 14.12
 
 ## Do decyzji (Ty)
 
-- [ ] **Z5** Wgranie nowej wersji na Unraid, gdy serwer będzie włączony (potem zainstaluj.sh w terminalu Unraid) — 5 min Twoje
+- [x] **Z1** Wydanie 1.14 z przyciskiem „Odsłuchaj” od razu (wydane 14.12; N1–N4 pójdą w 1.15) - 5 min Twoje
+- [ ] **Z2** Dysk W: z powrotem przez kartę 10 Gb/s (sieć domowa) zamiast kabla 2,5 Gb/s - 1 min Twoje
+- [ ] **Z3** `TdrDelay=60` w rejestrze (mniej zatrzymań po błędzie karty; wymaga uprawnień administratora i restartu komputera) - 5 min Twoje
+- [ ] **Z4** Osobna instancja Ollamy tylko dla MKV Translatora (inny port), żeby inne programy jej nie spowalniały - 5 min Twoje
+- [ ] **Z5** Wgranie nowej wersji na Unraid, gdy serwer będzie włączony (potem zainstaluj.sh w terminalu Unraid) - 5 min Twoje
 
-## Etap 1 – szybkie poprawki, bezpieczeństwo danych
+## Natychmiast — odporność i widoczność kolejki
 
-_ok. 1 dzień mojej pracy, bez pomiarów_
+- [x] **N1** Znacznik czasu na każdym wierszu dziennika, liczniki postępu zapisywane co 30 s, czas trwania każdego etapu (gotowe w kodzie, wejdzie do 1.15) - ok. 1–2 h, limit mały
+- [x] **N2** Błędy przejściowe (CUDA/TDR, brak pamięci, Ollama za długo): restart procesu audio i 2 ponowienia pliku zamiast zatrzymania kolejki (gotowe w kodzie, wejdzie do 1.15) - ok. 2–3 h, limit mały
+- [x] **N3** Autostart bez okna „Przerwano” (wznawia sam), opcja „uruchamiaj z Windows” przy logowaniu, blokada uśpienia w trakcie kolejki (gotowe w kodzie, wejdzie do 1.15) - ok. 2–3 h, limit mały
+- [x] **N4** Bezpieczny `kolejka.json`: kopia uszkodzonego pliku, brak nadpisania pustą kolejką, rotacja `.bak`, ostrzeżenie o drugiej kolejce w `dist/` (gotowe w kodzie, wejdzie do 1.15) - ok. 1–2 h, limit mały
+- [x] **N5** Naprawa kwestii równolegle (4 naraz) albo partiami z kontekstem, model naprawy domyślnie ten sam co główny (gotowe w kodzie, wejdzie do 1.15) - ok. 2–3 h, limit mały
+- [x] **N6** Naprawa przyjmowana tylko, gdy MetricX się poprawi; „QE: brak” w raporcie, gdy ocena nie zadziałała (gotowe w kodzie, wejdzie do 1.15) - ok. 2 h, limit mały
+- [x] **N7** Stałe `num_ctx`, obsługa osobnej instancji Ollamy (port), ostrzeżenie, gdy model nie mieści się w karcie (gotowe w kodzie, wejdzie do 1.15) - ok. 1–2 h, limit mały
+- [x] **N8** Równoległość Ollamy 4 i pamięć KV q8_0, pomiar przed i po (zmierzone: 4 naraz = 1,48× szybciej, +1,9 GB VRAM; KV q8_0 już było włączone) - ok. 1–2 h, limit mały
+- [x] **N9** Test GigaAM-v4 i Multilingual-v2 w `asr_bench` (z Demucsem i bez, własne znaczniki słów zamiast alignera) (14.12: v4 bez wyraźnej przewagi nad v3 + Whisper, własne czasy słów gorsze od alignera; wzorzec słaby, powtórzyć na lepszym) - ok. 2–3 h, limit mały
+- [x] **N10** Lektor: wejście 0,5–0,7 s po kwestii, przyspieszenie najwyżej ~1,15×, głośność wg EBU R128 (gotowe w kodzie, wejdzie do 1.15) - ok. 2 h, limit mały
+- [x] **N11** Punkt kontrolny kasowany dopiero po zapisie napisów; zapamiętany wynik rozpoznawania mowy przy „Ponów” (gotowe w kodzie, wejdzie do 1.15) - ok. 2 h, limit mały
+- [x] **N12** Higiena repozytorium: przykładowy plik ustawień Unraid, hak przed commitem na sekrety, powiadomienia ntfy bez ścieżek (gotowe w kodzie, wejdzie do 1.15) - ok. 1–2 h, limit mały
 
-- [x] **A1** Filtr halucynacji Whispera: czarna lista RU/EN („Субтитры сделал…”, „Продолжение следует”), usuwanie powtórzeń, odrzucanie przy niskiej pewności — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A2** Podmiana MKV zachowuje flagi ścieżek (forced, hearing_impaired); check_remux porównuje flagi, załączniki i tagi — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A3** Zapis atomowy .tmp + os.replace dla napisów; metadane silnik/model/język przy rozpoznanym SRT — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A4** Opcjonalna kopia .orig.mkv przez N dni (po decyzji Z3) — S, ok. 1 h — zrobione 21.11 16:02
-- [x] **A5** Zwalnianie modeli rozpoznawania mowy z karty przed tłumaczeniem; keep_alive=0 w Ollamie przed rozpoznawaniem — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A6** Limity czasu ffmpeg/ffprobe i procesu audio (Stop zawsze działa), bez ponawiania przy braku pamięci — S/M, 1–3 h — zrobione 21.11 15:34
-- [x] **A7** Pełny ślad błędu do dziennik.txt — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A8** Wykrywanie języka mowy z 6–8 okien rozłożonych po filmie (dziś realnie decyduje ~30 s), kanał centralny, głosowanie — S/M, 1–3 h — zrobione 21.11 15:34
-- [x] **A9** Słowniczek imion w prompcie tłumaczenia i jako podpowiedzi dla Whispera — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A10** Schemat JSON (format) w Ollamie, num_ctx 16k, większe partie — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A11** Tempo czytania wg norm Netflix PL: ostrzeżenie powyżej 17 zn/s, błąd powyżej 20 — S, ok. 1 h — zrobione 21.11 15:34
-- [x] **A12** 5.1: kanał centralny także przy separacji głosu; dziennik mówi, której ścieżki i kanałów użyto — S, ok. 1 h — zrobione 21.11 15:34
+## Następne — wydajność i jakość
 
-## Etap 2 – perfekcyjne rozpoznawanie mowy
+- [x] **X1** Kilku kandydatów (3–5) dla słabych kwestii, MetricX wybiera najlepszego, oryginał zostaje w puli (gotowe w kodzie, wejdzie do 1.15) - ok. 6–8 h, limit średni
+- [x] **X2** Detektor rodzaju w 1. osobie (zrobiłem/zrobiłam wobec płci mówcy) z naprawą tylko tych kwestii (gotowe w kodzie, wejdzie do 1.15) - ok. 6–8 h, limit średni
+- [x] **X3** Strażnik etapów z sygnałem życia i limitem na wczytanie modelu; zawieszony plik ponawiany, nie stop kolejki (gotowe w kodzie, wejdzie do 1.15) - ok. 4–6 h, limit średni
+- [x] **X4** Modele audio i MetricX trzymane w RAM między plikami zamiast wczytywania od nowa (gotowe w kodzie, wejdzie do 1.15; rozpoznawanie mowy 41 s -> 11 s na wczytaniu) - ok. 6–8 h, limit średni
+- [x] **X5** Tryb fazowy: rozpoznawanie dla kilku plików, potem tłumaczenie, potem ocena; składanie MKV w tle (gotowe w kodzie, wejdzie do 1.15; bez osobnej fazy oceny MetricX) - ok. 12–16 h, limit duży
+- [x] **X6** Pasek etapu z czasem od ostatniego komunikatu, osobne ETA dla plików ze słuchu, rotacja dziennika, powiadomienie o pliku stojącym > 45 min (gotowe w kodzie, wejdzie do 1.15) - ok. 3–4 h, limit mały
+- [ ] **X7** Okno „Przegląd” dla „Do sprawdzenia”: tabela kwestii z MetricX, pewnością i powodem, edycja, odsłuch; na start plik uwag i „Otwórz w Subtitle Edit” (etap 1 gotowy w kodzie, wejdzie do 1.15: plik uwag i „Otwórz w Subtitle Edit”; samo okno „Przegląd” — do zrobienia) - ok. 8–16 h, limit duży
+- [x] **X8** Druga metryka jakości (CometKiwi albo chrF) przeciw faworyzowaniu przez MetricX (gotowe w kodzie, wejdzie do 1.15: CometKiwi zatwierdza wymiany wersji z X1) - ok. 4–6 h, limit średni
+- [x] **X9** Karty postaci (płeć, ty/Pan) w każdym poleceniu, streszczenie poprzednich odcinków w słowniczku (gotowe w kodzie, wejdzie do 1.15) - ok. 6–8 h, limit średni
+- [x] **X10** Skracanie każdej kwestii powyżej 20 zn/s, „Do sprawdzenia” od ~10% takich kwestii (gotowe w kodzie, wejdzie do 1.15) - ok. 2 h, limit mały
+- [x] **X11** Lokalny lektor FireRedTTS3 lub VoxCPM2 z kontrolą klipów przez rozpoznawanie mowy (gotowe w kodzie, wejdzie do 1.15: VoxCPM2 + kontrola klipów Whisperem) - ok. 8–12 h, limit średni
+- [x] **X12** Lektor: tekst skrócony przez model, 5.1 z lektorem w kanale centralnym (E-AC-3), etykieta ścieżki (gotowe w kodzie, wejdzie do 1.15) - ok. 6–8 h, limit średni
+- [x] **X13** ElevenLabs: 3–5 zapytań naraz, model v4, szacunek kosztu przed startem (gotowe w kodzie, wejdzie do 1.15; v4 nie sprawdzony na koncie) - ok. 2–3 h, limit mały
+- [x] **X14** Po N9: znaczniki słów i wykrywanie mowy z GigaAM zamiast alignera, Whisper tylko jako opcja (gotowe w kodzie, wejdzie do 1.15: v4 bez alignera z poprawką −150 ms, dokładność jak z alignerem; domyślne GigaAM+Whisper bez zmian — do decyzji) - ok. 4–6 h, limit średni
+- [x] **X15** Tryb obserwowania folderu: zwłoka przed nowym plikiem, plik wykluczający folder, odświeżenie Plexa, ścieżka „Polski (AI)” (gotowe w kodzie, wejdzie do 1.15) - ok. 3–4 h, limit mały
+- [x] **X16** Ustawienia per serial, edytor słowniczka w programie, widok pokrycia biblioteki, „Ponów wszystkie z tą przyczyną” (gotowe w kodzie, wejdzie do 1.15) - ok. 12–16 h, limit duży
+- [ ] **X17** Testy zdarzeń z produkcji, wydzielenie modułów napisów i silników, zapis konfiguracji przebiegu (etap 1 gotowy w kodzie, wejdzie do 1.15: testy zdarzeń z dziennika, moduł subtitles.py, przebiegi.jsonl; wydzielenie silników — do zrobienia) - ok. 8–12 h, limit średni
 
-_ok. 4–6 dni mojej pracy; każdą zmianę mierzymy na B1_
+## Później — eksperymenty
 
-- [x] **B1** Zestaw wzorcowy 5–10 klipów (muzyka, szept, akcja, piosenka, szybki dialog) i pomiar WER/CER, czasów i halucynacji — M, ok. 4 h — zrobione 21.11 16:58
-- [x] **B2** GigaAM: przejście na wariant v3 RNNT (8,3% WER zamiast 9,1%), porównanie z GigaAM Multilingual 600M — S, ok. 1 h — zrobione 21.11 17:38
-- [x] **B3** Cięcie mowy w ciszy (500–700 ms, maks. 25–28 s) zamiast twardo co 20 s w środku słowa — M, ok. 4 h — zrobione 21.11 17:54
-- [x] **B4** Nowy podział na kwestie: koniec zdania lub pauza, 42 zn × 2 linie, min. 20 klatek, maks. 7 s, przerwa 2 klatki, ogon +0,4 s — M, ok. 4 h — zrobione 21.11 17:54
-- [x] **B5** Silero VAD v6; próba TEN VAD na cichych i szeptanych kwestiach — S/M, 1–3 h — zrobione 21.11 17:54
-- [x] **B6** Separacja BS/Mel-RoFormer zamiast htdemucs — do wykrywania mowy i podziału; rozpoznawanie na oryginale albo wokalu z domieszką (A/B na B1) — M, ok. 4 h — zrobione 21.11 17:54
-- [x] **B7** Pewność rozpoznania dla każdej kwestii; „niepewne rozpoznanie” w raporcie jakości — M, ok. 4 h — zrobione 21.11 17:54
-- [x] **B8** Dwa modele naraz (GigaAM RNNT + Whisper/GigaAM-ML); przy niezgodności LLM wybiera wersję; tekst tylko z Whispera przy ciszy = halucynacja — L, 1–2 dni — zrobione 21.11 18:48
-- [x] **B9** Interpunkcja: wariant e2e-RNNT albo LLM na tekście RNNT — M, ok. 4 h — zrobione 21.11 18:19
-- [x] **B10** Dokładne czasy słów: Qwen3-ForcedAligner (RU/EN), MMS (UK) — M, ok. 4 h — zrobione 21.11 18:19
-- [x] **B11** Whisper w partiach (batch 16, beam 5) po A1; dla angielskiego próba Parakeet-TDT-0.6B-v3 — M, ok. 4 h — zrobione 21.11 18:19
-- [x] **B12** Rozpoznawanie mówców (pyannote community-1): myślniki dialogowe, bez sklejania mówców, płeć mówiącego — L, 1–2 dni — zrobione 21.11 18:47
-
-## Etap 3 – tłumaczenie
-
-_ok. 2–3 dni mojej pracy_
-
-- [x] **C1** Kontekst: 3–4 kwestie następne + ostatnie 5 par oryginał→tłumaczenie — M, ok. 4 h — zrobione 21.11 16:04
-- [x] **C2** Streszczenie filmu/odcinka generowane raz i dodawane do każdej partii — S, ok. 1 h — zrobione 21.11 16:06
-- [x] **C3** Płeć mówiących (zrobiłem/zrobiłam): wnioskowanie z form rosyjskich + pole w słowniczku — S, ok. 1 h — zrobione 21.11 19:30
-- [x] **C4** Polskie normy zapisu: „…”, cudzysłowy „”, myślniki dialogowe, godziny 14.15 — S, ok. 1 h — zrobione 21.11 19:30
-- [x] **C5** Ocena jakości bez wzorca: MetricX-24 + sprawdzenie języka wyniku; najgorsze kwestie do naprawy — M, ok. 4 h — zrobione 21.11 19:40
-- [x] **C6** Porównanie modeli na Twoich filmach: gemma4:31b kontra MiLMMT-46-12B — M, ok. 4 h — zrobione 21.11 19:50
-- [x] **C7** Tłumaczenie pełnymi zdaniami z rozpoznanej mowy i podział z powrotem wg czasu — L, 1–2 dni — zrobione 21.11 19:55
-
-## Etap 4 – utrzymanie
-
-_ok. 2–3 dni mojej pracy_
-
-- [x] **D1** Przypięte wersje pakietów audio_env (uv pip compile, hashe) — S, ok. 1 h — zrobione 21.11 21:10
-- [x] **D2** Testy automatyczne (pytest) + test na 30-sekundowym MKV — M, ok. 4 h — zrobione 21.11 21:40
-- [x] **D3** Kontekst pliku zamiast stanu globalnego; ta sama ścieżka audio dla lektora i rozpoznawania — M, ok. 4 h — zrobione 21.11 22:00
-- [x] **D4** Podział programu na moduły; kopia dla Unraid generowana skryptem — L, 1–2 dni — zrobione 21.11 21:30
-- [x] **D5** Składanie MKV przez mkvmerge zamiast ffmpeg — M, ok. 4 h — zrobione 21.11 22:20
+- [ ] **E1** llama-server z przyspieszaczem MTP Gemmy 4 zamiast Ollamy (do ~2× szybsze generowanie) - ok. 8–12 h, limit średni
+- [ ] **E2** Nowi kandydaci w `mt_bench`: Hunyuan-MT-7B, Bielik-11B-v3 - ok. 3–4 h, limit mały
+- [ ] **E3** Whisper large-v3-turbo w partiach, jeśli Whisper zostanie - ok. 2 h, limit mały
+- [ ] **E4** Głosowanie słowo po słowie między modelami mowy z podpowiedzią imion - ok. 6–8 h, limit średni
+- [ ] **E5** Rozpoznawanie mówców Sortformer kontra obecne na 2–3 odcinkach - ok. 4–6 h, limit średni
+- [ ] **E6** Pamięć tłumaczeń serialu (zatwierdzone pary jako przykłady w poleceniu) - ok. 6–8 h, limit średni
+- [ ] **E7** MetricX-24 XXL zamiast XL, jeśli pamięć karty pozwoli - ok. 1–2 h, limit mały
+- [ ] **E8** Lektor Google Chirp 3 HD (milion znaków miesięcznie za darmo) - ok. 3–4 h, limit mały
+- [ ] **E9** Mały serwer WWW ze stanem kolejki na telefon, webhook Sonarr, kolejka w SQLite - ok. 16–24 h, limit duży
+- [ ] **E10** Dubbing głosami aktorów (rozpoznawanie mówców + klonowanie głosu) - ok. 16–24 h, limit duży
+- [ ] **E11** vLLM przez WSL2 przy przebudowie na stałe serwery - ok. 16–24 h, limit duży

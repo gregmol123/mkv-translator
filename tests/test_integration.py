@@ -85,3 +85,27 @@ def test_mkvmerge_voice_and_replaced_subs(tmp_path, monkeypatch):
     assert len(auds) == 2 and auds[1]["tags"].get("language") == "pol" and auds[1]["disposition"]["default"] == 1
     assert auds[0]["disposition"]["default"] == 0
     assert not list(tmp_path.glob("*.mka"))
+
+
+def test_notes_file_for_weak_lines(tmp_path, monkeypatch):
+    monkeypatch.setattr(t, "APP_DIR", tmp_path)
+    monkeypatch.setattr(t, "QUALITY_REPORT", tmp_path / "raport.csv", raising=False)
+    monkeypatch.setattr(t, "OUT", {**t.OUT, "code": "pl"})
+    calls = []
+
+    def qe(pairs):                                           # ocena: kwestia 3 słaba, po naprawie nadal słaba
+        calls.append(len(pairs))
+        return [12.0 if "номер 3" in src else 1.0 for src, _ in pairs] if len(calls) == 1 else [13.0] * len(pairs)
+    monkeypatch.setattr(t, "qe_score", qe)
+    cues = [t.Cue(f"00:00:0{i},000", f"00:00:0{i},900", "", f"Русская реплика номер {i}, да.") for i in range(1, 6)]
+    quality = {}
+    out = t.translate_cues(cues, FakeEngine(), None, False, None, quality)
+    assert len(out) == 5
+    notes = [n for n in quality["notes"] if "MetricX" in n["powod"]]
+    assert any("za szybki" in n["powod"] for n in quality["notes"])   # X10: za szybkie też trafiają do uwag
+    assert [n["oryginal"] for n in notes] == ["Русская реплика номер 3, да."] and "MetricX 12.0" in notes[0]["powod"]
+    film = tmp_path / "Serial S01E02.mkv"
+    path = t.write_notes(film, {**quality, "verdict": "Do sprawdzenia"})
+    text = path.read_text(encoding="utf-8-sig")
+    assert path == tmp_path / "uwagi" / "Serial S01E02.txt" and "00:00:03" in text and "номер 3" in text
+    assert t.write_notes(film, {"notes": []}) is None and not path.exists()

@@ -1,10 +1,11 @@
-# Ustawienia MKV Translatora na Unraid. Po zmianie uruchom ponownie zainstaluj.sh (leży obok)
+# Przykładowe ustawienia MKV Translatora na Unraid. Przy pierwszej instalacji zainstaluj.sh kopiuje ten plik
+# jako ustawienia.sh — wpisz tam swoje wartości i uruchom zainstaluj.sh ponownie (ustawienia.sh nie trafia do repozytorium)
 
-# Ollama na komputerze z kartą graficzną (bezpośrednie połączenie 10.10.10.x)
-OLLAMA_URL="http://10.10.10.1:11434"
+# Ollama na komputerze z kartą graficzną (adres w sieci lokalnej)
+OLLAMA_URL="http://ADRES-KOMPUTERA:11434"
 
 # foldery sprawdzane w poszukiwaniu nowych filmów (razem z podfolderami); każdy w osobnym cudzysłowie
-FOLDERY=("/mnt/user/plex/Rosyjskie")
+FOLDERY=("/mnt/user/filmy")
 
 # co ile minut sprawdzać foldery
 CO_ILE_MINUT=30

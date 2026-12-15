@@ -50,3 +50,140 @@ def test_dialog_merge():
     cues = [(0, 1, "Ты где?", None), (1.2, 2, "Дома.", None), (5, 6, "Иду.", None)]
     out, spk = a.dialog_merge(cues, ["A", "B", "B"])
     assert out[0][2] == "- Ты где?\n- Дома." and spk[0] == ["A", "B"] and len(out) == 2
+
+
+def test_tts_lektor_delay_and_speed_cap(tmp_path, monkeypatch):
+    import argparse, wave
+    import numpy as np
+    rate = 1000
+    srt = tmp_path / "a.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nKrótko.\n\n2\n00:00:02,000 --> 00:00:03,000\nDruga.\n\n"
+                   "3\n00:00:10,000 --> 00:00:11,000\nTrzecia.\n", encoding="utf-8")
+
+    class Fake:
+        def __init__(self):
+            self.rate = rate
+
+        def speak(self, text):
+            return np.full(3 * rate, 0.5, np.float32)          # 3 s mowy — nie mieści się w 1 s
+
+    factors = []
+    monkeypatch.setattr(a, "cached", lambda key, make: Fake())
+    monkeypatch.setattr(a, "speed_up", lambda audio, r, f: (factors.append(f), audio[: int(len(audio) / f)])[1])
+    out = tmp_path / "l.wav"
+    a.tts(argparse.Namespace(srt=str(srt), out=str(out), engine="piper", voice=None, cache=None, model=None))
+    assert factors and max(factors) <= a.MAX_SPEEDUP <= 1.15
+    with wave.open(str(out)) as w:
+        pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16)
+    first = int(np.flatnonzero(pcm)[0])
+    assert first == int((1.0 + a.LEKTOR_DELAY) * rate)           # pierwsza kwestia 0,6 s po oryginale
+
+
+def test_free_parks_models_in_ram_and_restores(monkeypatch):
+    import sys, types
+    torch = types.ModuleType("torch")                                 # testy idą bez PyTorch: atrapa modułu
+    torch.nn = types.SimpleNamespace(Module=type("Module", (), {}))
+    torch.nn.Linear = type("Linear", (torch.nn.Module,), {"__init__": lambda self, *a: None})
+    torch.cuda = types.SimpleNamespace(empty_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    moves = []
+    monkeypatch.setattr(a, "_move", lambda part, device: moves.append((type(part).__name__, device)))
+    monkeypatch.setattr(a, "free_ram_gb", lambda: 100.0)
+    a._models.clear(); a._parked.clear()
+    a._models[("demucs", "cuda")] = torch.nn.Linear(2, 2)
+    a._models[("gigaam", "x", "silero", "cuda")] = object()          # sesja ONNX — nie do przeniesienia
+    a._models[("qe", "cuda")] = ("tokenizer", torch.nn.Linear(2, 2))
+    a.free()
+    assert not a._models and set(a._parked) == {("demucs", "cuda"), ("qe", "cuda")}
+    assert moves == [("Linear", "cpu"), ("Linear", "cpu")]
+    loads = []
+    model = a.cached(("demucs", "cuda"), lambda: loads.append(1))
+    assert isinstance(model, torch.nn.Linear) and not loads and moves[-1] == ("Linear", "cuda")
+    monkeypatch.setattr(a, "free_ram_gb", lambda: 5.0)                # mało RAM — model zwalniany jak dotąd
+    a.free()
+    assert ("demucs", "cuda") not in a._parked
+    a._models.clear(); a._parked.clear()
+
+
+def test_clip_check_rerecords_mismatched_clip(monkeypatch):
+    import numpy as np
+    assert a.clip_match("Panie kapitanie, mamy trzecią ofiarę.", "Panie kapitanie mamy trzecią ofiarę") == 1.0
+    assert a.clip_match("Nie wiem, co się stało tamtej nocy w domu.", "Nie wiem.") < a.CLIP_CHECK_MIN
+    monkeypatch.setattr(a, "trim_silence", lambda audio, rate: audio)
+
+    class Engine:                             # pierwsza próba gubi koniec kwestii, druga jest pełna
+        takes = iter([np.zeros(10, np.float32), np.ones(20, np.float32), np.ones(30, np.float32)])
+
+        def speak(self, text):
+            return next(self.takes)
+
+    class Checker:
+        def heard(self, audio, rate):
+            return "Nie wiem." if len(audio) == 10 else "Nie wiem, co się stało tamtej nocy w domu"
+
+    audio, score, tries = a.checked_speak(Engine(), Checker(), "Nie wiem, co się stało tamtej nocy w domu.", 16000)
+    assert len(audio) == 20 and score == 1.0 and tries == 1
+    audio, score, tries = a.checked_speak(Engine(), None, "Tak.", 16000)   # bez kontroli — jedno nagranie
+    assert score is None and tries == 0
+
+
+def test_elevenlabs_parallel_cost_and_dialogue(tmp_path, monkeypatch):
+    import argparse
+    import threading
+    import numpy as np
+    srt = tmp_path / "a.srt"
+    srt.write_text("".join(f"{i}\n00:00:{i:02},000 --> 00:00:{i:02},900\nKwestia numer {i}.\n\n" for i in range(1, 9)),
+                   encoding="utf-8")
+    seen = set()
+
+    class Fake:
+        rate, model = 24000, "eleven_v4"
+        left = 10_000
+
+        def __init__(self, voice, model=None):
+            pass
+
+        def remaining(self):
+            return self.left
+
+        def speak(self, text):
+            seen.add(threading.current_thread().name)
+            return np.full(2400, 0.5, np.float32)
+
+    monkeypatch.setattr(a, "ElevenLabsTTS", Fake)
+    monkeypatch.setattr(a, "_models", {})
+    args = argparse.Namespace(srt=str(srt), out=str(tmp_path / "o.wav"), engine="elevenlabs", voice=None,
+                              model="eleven_v4", cache=str(tmp_path / "c"))
+    a.tts(args)
+    assert (tmp_path / "o.wav").exists() and len(seen) > 1          # kilka zapytań naraz
+    assert a.eleven_credits("eleven_flash_v2_5", 1000) == 500 and a.eleven_credits("eleven_v4", 1000) == 1000
+    Fake.left = 10                                                     # za mało kredytów — stop przed wydaniem
+    args.cache, args.out = str(tmp_path / "c2"), str(tmp_path / "o2.wav")
+    a._models.clear()
+    with pytest.raises(SystemExit):
+        a.tts(args)
+
+
+def test_elevenlabs_v4_falls_back_to_dialogue(monkeypatch):
+    import numpy as np
+    mod = a
+    e = object.__new__(a.ElevenLabsTTS)
+    e.model, e.voice, e.dialogue = "eleven_v4", "x" * 20, False
+    paths = []
+
+    def request(method, path, body=None, timeout=120, soft=()):
+        paths.append(path)
+        if path.startswith("/text-to-speech") and 422 in soft:
+            raise mod.ElevenSoftError("422: model not supported")
+        return (np.ones(10, np.int16) * 1000).tobytes()
+
+    e.request = request
+    assert len(e.speak("Dzień dobry.")) == 10 and e.dialogue
+    e.speak("Drugi raz.")
+    assert [p.split("?")[0] for p in paths] == ["/text-to-speech/" + "x" * 20, "/text-to-dialogue", "/text-to-dialogue"]
+
+
+def test_gigaam_v4_time_shift(monkeypatch):
+    assert a.gigaam_shift("gigaam-v4-e2e-rnnt") == 0.15 and a.gigaam_shift("gigaam-v3-e2e-rnnt") == 0.0
+    monkeypatch.setenv("MKV_GIGAAM_SHIFT_MS", "200")
+    assert a.gigaam_shift("gigaam-v3-e2e-rnnt") == 0.2
