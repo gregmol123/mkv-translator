@@ -187,3 +187,104 @@ def test_gigaam_v4_time_shift(monkeypatch):
     assert a.gigaam_shift("gigaam-v4-e2e-rnnt") == 0.15 and a.gigaam_shift("gigaam-v3-e2e-rnnt") == 0.0
     monkeypatch.setenv("MKV_GIGAAM_SHIFT_MS", "200")
     assert a.gigaam_shift("gigaam-v3-e2e-rnnt") == 0.2
+
+
+def test_qe_model_choice(monkeypatch):
+    """E7: MKV_QE_MODEL wybiera MetricX-24 XL (domyślnie) albo XXL; pełna nazwa modelu też działa."""
+    import importlib
+    for value, want in ((None, "xl-v2p6"), ("XXL", "xxl-v2p6"), ("org/inny-model", "org/inny-model")):
+        if value is None:
+            monkeypatch.delenv("MKV_QE_MODEL", raising=False)
+        else:
+            monkeypatch.setenv("MKV_QE_MODEL", value)
+        assert want in importlib.reload(a).QE_MODEL
+    monkeypatch.delenv("MKV_QE_MODEL", raising=False)
+    importlib.reload(a)
+
+
+def test_google_tts(monkeypatch, tmp_path):
+    """E8: Google Chirp 3 HD — nazwa głosu, odczyt WAV z odpowiedzi, licznik darmowych znaków w miesiącu."""
+    import base64, io, json, wave
+    monkeypatch.setenv("GOOGLE_TTS_API_KEY", "x")
+    assert a.GoogleTTS.voice_name("Charon (męski, spokojny)") == "pl-PL-Chirp3-HD-Charon"
+    assert a.GoogleTTS.voice_name("pl-PL-Chirp3-HD-Kore") == "pl-PL-Chirp3-HD-Kore"
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(24000)
+        w.writeframes((np.ones(2400) * 16384).astype(np.int16).tobytes())
+    sent = []
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *e):
+            return False
+
+        def read(self):
+            return json.dumps({"audioContent": base64.b64encode(buf.getvalue()).decode()}).encode()
+
+    def fake_open(req, timeout=0):
+        sent.append((req.headers, json.loads(req.data)))
+        return Resp()
+
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+    eng = a.GoogleTTS("Orus")
+    audio = eng.speak("Dzień dobry.")
+    assert len(audio) == 2400 and abs(audio[0] - 0.5) < 1e-3          # nagłówek WAV odcięty
+    headers, body = sent[0]
+    assert body["voice"] == {"languageCode": "pl-PL", "name": "pl-PL-Chirp3-HD-Orus"}
+    assert headers.get("X-goog-api-key") == "x"                        # klucz w nagłówku, nie w adresie
+    usage = tmp_path / "zuzycie.json"
+    assert a.google_usage(path=usage) == 0
+    a.google_usage(1200, usage)
+    assert a.google_usage(path=usage) == 1200
+
+
+def test_rover_vote():
+    """E4: głosowanie słowo po słowie — dwa modele przeciw jednemu, imię ze słowniczka, wstawka i niepewne słowo."""
+    W = lambda text, p=1.0: a._W(type("w", (), {"word": text, "start": 0, "end": 0, "probability": p})())
+    words = lambda s, p=1.0: [W(x, p) for x in s.split()]
+    text, n = a.rover_text(words("Я видел его вчера в парке."), words("я видела его вчера в парке"),
+                           words("Я видела его вчера в парке."))
+    assert text == "Я видела его вчера в парке." and n == 1             # interpunkcja z GigaAM v3 zostaje
+    text, _ = a.rover_text(words("Это кулебин, говорю."), words("это кулибин говорю"), words("Это Кулибин, говорю."),
+                           names=["Кулибин"])
+    assert text == "Это Кулибин, говорю."                                 # zgoda dwóch i imię ze słowniczka
+    text, _ = a.rover_text(words("Это кулебин, говорю."), words("это колебин говорю"), words("Это Кулибин, говорю."),
+                           names=["Кулибин"])
+    assert "Кулибин" in text                                              # imię wygrywa przy trzech różnych wersjах
+    text, _ = a.rover_text(words("Ну пошли."), words("ну давай пошли"), words("Ну давай пошли."))
+    assert text == "Ну давай пошли."                                      # wstawka, którą słyszą dwa modele
+    text, _ = a.rover_text([W("Мм"), W("Пошли.", 0.9)][:0] + [W("эээ", 0.3), W("Пошли.")], words("пошли"), words("Пошли."))
+    assert text == "Пошли."                                               # niepewne słowo, którego inni nie słyszą
+    assert a.load_names(None) == []
+
+
+def test_worker_tts_clips(monkeypatch, tmp_path):
+    """Lektorzy z tts_env: próbka „Lektor”/plik WAV/gotowy głos, nagrania hurtem i ponowne nagranie niezgodnych."""
+    monkeypatch.setattr(a, "MODELS", tmp_path)
+    (tmp_path / "glosy").mkdir()
+    (tmp_path / "glosy" / "lektorka.wav").write_bytes(b"x")
+    wav = tmp_path / "moj.wav"
+    wav.write_bytes(b"x")
+    assert a.reference_voice("Lektorka (żeński, próbka VoxCPM2)")[0].endswith("lektorka.wav")
+    assert a.reference_voice(str(wav)) == (str(wav), "")
+    assert a.reference_voice("Wyatt") == ("Wyatt", "")
+
+    calls = []
+
+    class Fake:
+        def run(self, texts):
+            calls.append(list(texts))
+            return [__import__('numpy').full(2400, 0.5 if len(calls) > 1 else 0.2, 'float32') for _ in texts]
+
+    class Checker:
+        def heard(self, audio, rate):         # pierwsze nagranie „przekręcone”, drugie poprawne
+            return "zupełnie coś innego" if audio.max() < 0.3 else "nie wiem o czym pan mówi"
+
+    texts = ["Nie wiem, o czym pan mówi.", "Tak."]
+    made, redone, bad = a.worker_clips(Fake(), Checker(), texts, 24000)
+    assert calls == [texts, ["Nie wiem, o czym pan mówi."]]   # „Tak.” za krótkie na kontrolę
+    assert (redone, bad) == (1, 0) and made[texts[0]].max() > 0.4

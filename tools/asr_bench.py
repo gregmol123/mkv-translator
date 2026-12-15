@@ -26,6 +26,12 @@ CONFIGS = {                                  # nazwa -> (silnik, oddzielanie gł
     "whisper": ("whisper", False, []), "whisper+demucs": ("whisper", True, []),
     # B8: GigaAM na głosie z Demucsa + Whisper na miksie, rozbieżności rozstrzyga model językowy (--llm)
     "gigaam+whisper": ("ensemble", True, ["--whisper-batch", "16", "--align"]),
+    # E4: głosowanie słowo po słowie GigaAM v3 + v4 + Whisper; +names = z imionami serialu (--names)
+    "rover": ("rover", True, ["--whisper-batch", "16"]),
+    # E3: Whisper large-v3-turbo w partiach — sam i jako druga opinia obok GigaAM
+    "whisper-turbo-batch": ("whisper", False, ["--whisper-batch", "16", "--model", "large-v3-turbo"]),
+    "gigaam+whisper-turbo": ("ensemble", True, ["--whisper-batch", "16", "--align", "--model", "large-v3-turbo"]),
+    "rover+names": ("rover", True, ["--whisper-batch", "16"]),
     # B2: inne warianty GigaAM (bez interpunkcji / wielojęzyczny)
     "gigaam-rnnt+demucs": ("gigaam", True, ["--gigaam-model", "gigaam-v3-rnnt"]),
     "gigaam-ml+demucs": ("gigaam", True, ["--gigaam-model", "gigaam-multilingual-large-ctc"]),
@@ -142,6 +148,7 @@ def main():
     ap.add_argument("--length", type=int, default=240, help="długość fragmentu w sekundach")
     ap.add_argument("--configs", default="gigaam,gigaam+demucs,whisper", help=", ".join(CONFIGS))
     ap.add_argument("--llm", default=t.OLLAMA_MODEL, help="model Ollamy rozstrzygający rozbieżności (gigaam+whisper)")
+    ap.add_argument("--names", help="E4: plik z imionami serialu dla ustawień z +names")
     ap.add_argument("--ref", help="plik SRT ze wzorcem zamiast napisów z filmu (tylko przy jednym filmie)")
     ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "reports"),
                     help="folder na raport (JSON i Markdown)")
@@ -167,11 +174,11 @@ def main():
                     wav, out = Path(tmp) / "clip.wav", Path(tmp) / "hyp.srt"
                     extract(film, audio, start, args.length, separate, wav)
                     t0 = time.time()
-                    if engine == "ensemble":
+                    if engine in ("ensemble", "rover"):
                         t.ollama_unload()     # cała karta dla modeli mowy, jak w programie
                     t.run_helper(["transcribe", wav, out, "--engine", engine, "--language", "ru"]
                                  + (["--separate"] if separate else [])
-                                 + extra)
+                                 + extra + (["--names", args.names] if name.endswith("+names") and args.names else []))
                     if name == "gigaam-rnnt+punct":
                         t.free_helper()
                         llm = llm or t.OllamaEngine(args.llm)

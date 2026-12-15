@@ -28,7 +28,10 @@ def main():
     sources = []
     with tempfile.TemporaryDirectory() as tmp:
         for film in map(Path, args.films):
-            cues, lang = t.pick_source_cues(film, t.subtitle_streams(film), None, tmp, "ru")
+            if film.suffix.lower() == ".srt":   # E2: same napisy (np. ludzkie .srt obok filmu)
+                cues, lang = t.parse_srt(film.read_text(encoding="utf-8-sig", errors="replace")), "ru"
+            else:
+                cues, lang = t.pick_source_cues(film, t.subtitle_streams(film), None, tmp, "ru")
             mid = max(0, len(cues) // 2 - args.cues // 2)
             sources.append((short_name(film.name), cues[mid:mid + args.cues], lang))
     results = {}

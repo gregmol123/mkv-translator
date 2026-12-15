@@ -803,3 +803,58 @@ def test_production_kiwi_failure_falls_back(monkeypatch):
     monkeypatch.setattr(t, "run_helper", broken)
     assert t.kiwi_score([("а", "a")]) is None and t._kiwi["off"]          # jeden błąd — dalej bez drugiej oceny
     assert t.kiwi_score([("б", "b")]) is None
+
+
+def test_translation_memory(tmp_path, monkeypatch):
+    """E6: pamięć tłumaczeń serialu — podobne zatwierdzone pary jako przykłady, bez par z tego samego odcinka."""
+    path = tmp_path / "slowniczek.json"
+    pairs = [("Товарищ майор, разрешите доложить обстановку", "Towarzyszu majorze, pozwólcie zameldować sytuację"),
+             ("Где ты был вчера вечером, скажи честно?", "Gdzie byłeś wczoraj wieczorem, powiedz szczerze?")]
+    assert t.remember_pairs(path, "S01E01", pairs) == 2
+    assert t.remember_pairs(path, "S01E02", [("Опять эта погода, опять дождь целый день", "Znowu ta pogoda, cały dzień deszcz")]) == 1
+    t.remember_pairs(path, "S01E01", pairs[:1])                      # ponowne tłumaczenie odcinka zastępuje jego pary
+    stored = t.load_glossary_data(path)["pamiec"]
+    assert len(stored) == 2 and {p[2] for p in stored} == {"S01E01", "S01E02"}
+    memory = t.TranslationMemory(stored, episode="S01E03")
+    ex = memory.examples(["Товарищ майор, разрешите доложить!"])
+    assert ex and ex[0][1].startswith("Towarzyszu majorze")
+    assert memory.examples(["Совсем другая история про кошку"]) == []
+    assert len(t.TranslationMemory(stored, episode="S01E01")) == 1      # odcinek nie podpowiada sam sobie
+
+
+def test_translation_memory_in_prompt(tmp_path, monkeypatch):
+    """E6: przykłady z pamięci trafiają do partii, a dobre pary z odcinka — do słowniczka."""
+    path = tmp_path / "slowniczek.json"
+    t.remember_pairs(path, "S01E01", [("Товарищ майор, разрешите доложить обстановку", "Towarzyszu majorze, melduję")])
+    seen = []
+
+    class Eng:
+        batch_size, parallel, lang, episode = 10, 1, "ru", "S01E02"
+
+        def translate(self, texts, context=None):
+            seen.append(context)
+            return ["Towarzyszu majorze, pozwólcie zameldować, że wszystko gotowe" if "майор" in x
+                    else "Zwykła kwestia do przetłumaczenia teraz" for x in texts]
+
+    monkeypatch.setattr(t, "qe_score", lambda pairs: [1.0] * len(pairs))
+    monkeypatch.setattr(t, "repair_segments", lambda flat, done, eng, lang, bad: (done, 0, 0))
+    monkeypatch.setattr(t, "qe_verify", lambda flat, before, done, old, bad, lang, eng: (done, 0, {}))
+    monkeypatch.setattr(t, "fix_first_person", lambda flat, done, g, e, l: (done, 0, 0))
+    monkeypatch.setattr(t, "series_context", lambda *a: None)
+    cues = [t.Cue("00:00:01,000", "00:00:05,000", "", "Товарищ майор, разрешите доложить: всё готово"),
+            t.Cue("00:00:06,000", "00:00:10,000", "", "Обычная реплика для перевода сейчас")]
+    t.translate_cues(cues, Eng(), glossary=path, quality={})
+    assert seen[0]["przyklady"] and seen[0]["przyklady"][0][1] == "Towarzyszu majorze, melduję"
+    stored = t.load_glossary_data(path)["pamiec"]
+    assert any(p[2] == "S01E02" and "майор" in p[0] for p in stored)
+
+
+def test_asr_names_for_voting(tmp_path):
+    """E4: imiona do rozpoznawania mowy — częste i zablokowane klucze słowniczka, bez krótkich rdzeni."""
+    path = tmp_path / "s.json"
+    t.save_glossary(path, {"Кулибин": {"pisownia": "Kulibin", "warianty": {"Kulibin": 5}},
+                           "Аба": {"pisownia": "Abaj", "warianty": {"Abaj": 9}},
+                           "Тарас": {"pisownia": "Taras", "warianty": {"Taras": 1}, "zablokuj": True},
+                           "Пётр": {"pisownia": "Piotr", "warianty": {"Piotr": 1}}})
+    assert t.asr_names(path) == ["Тарас", "Кулибин"]
+    assert t.ASR_ENGINES["gigaam+v4+whisper"] == "rover"

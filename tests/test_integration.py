@@ -109,3 +109,19 @@ def test_notes_file_for_weak_lines(tmp_path, monkeypatch):
     text = path.read_text(encoding="utf-8-sig")
     assert path == tmp_path / "uwagi" / "Serial S01E02.txt" and "00:00:03" in text and "номер 3" in text
     assert t.write_notes(film, {"notes": []}) is None and not path.exists()
+
+
+def test_standalone_srt_leaves_no_checkpoint(tmp_path, monkeypatch):
+    """N11/E6: przy samych napisach .srt punkt kontrolny .part.json znika po zapisie tłumaczenia."""
+    monkeypatch.setenv("MKV_QE", "0")
+    monkeypatch.setattr(t, "APP_DIR", tmp_path)
+    monkeypatch.setattr(t, "QUALITY_REPORT", tmp_path / "raport.csv", raising=False)
+    monkeypatch.setattr(t, "glossary_file", lambda p: tmp_path / "slowniczek.json")
+    srt = tmp_path / "Serial S01E01.srt"
+    srt.write_text("".join(f"{i}\n00:00:{2 * i:02d},000 --> 00:00:{2 * i + 1:02d},500\nРусская реплика номер {i}, да.\n\n"
+                           for i in range(1, 12)), encoding="utf-8")
+    args = argparse.Namespace(mux=False, force=False, track=None, replace=True, backup_days=0, whisper=False,
+                              asr="gigaam", separate=False, diarize=False, lektor=None, voice=None, replace_audio=False,
+                              source="auto", target="pl", whisper_model=None, resume=False, restart=False)
+    assert t.process(srt, args, FakeEngine()) in ("Gotowe", "Do sprawdzenia")
+    assert (tmp_path / "Serial S01E01.pl.srt").exists() and not list(tmp_path.glob("*.part.json"))

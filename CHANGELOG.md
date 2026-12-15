@@ -4,6 +4,22 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.16] — 2026-12-15
+
+### Dodane
+
+- Trzech nowych lokalnych lektorów: Chatterbox V3, Higgs TTS 3 (najbardziej ekspresyjny, tylko użytek niekomercyjny) i ZONOS3-Mini (najszybszy). Działają w osobnym środowisku `tts_env` (`install_tts.bat`), kopiują głos z próbki WAV albo z polskiej próbki „Lektor”/„Lektorka” nagranej raz przez VoxCPM2; kwestie nagrywane są hurtem, a każdy klip sprawdza Whisper.
+- Lektor Google Chirp 3 HD (chmura, milion znaków miesięcznie za darmo; klucz `GOOGLE_TTS_API_KEY`) z licznikiem zużycia — po przekroczeniu darmowego limitu program się zatrzymuje, chyba że ustawisz `MKV_GOOGLE_PAID=1`.
+- Pamięć tłumaczeń serialu: dobrze ocenione pary kwestii (MetricX ≤ 2) trafiają do słowniczka serialu i jako przykłady do poleceń w kolejnych odcinkach (wyłączenie: `MKV_TM=0`).
+- Rozpoznawanie mowy „GigaAM+v4+Whisper”: głosowanie słowo po słowie między trzema modelami, z podpowiedzią imion ze słowniczka.
+- MetricX-24 XXL jako opcja (`MKV_QE_MODEL=xxl`, ok. 25 GB pamięci karty); domyślnie zostaje XL.
+- Modele tłumaczące bez polecenia systemowego (Hunyuan HY-MT) dostają polecenie z ich karty modelu.
+
+### Poprawione
+
+- Tłumaczenie samego pliku `.srt` nie zostawia już pliku punktu kontrolnego `.part.json`.
+- Więcej rodzajów zerwanych połączeń z Ollamą traktowanych jako błąd chwilowy (ponowienie zamiast błędu pliku).
+
 ## [1.15] — 2026-12-15
 
 ### Dodane

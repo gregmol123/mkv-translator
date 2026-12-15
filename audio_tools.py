@@ -370,6 +370,8 @@ def whisper_cues(audio, args, device, words_out=None):
     options = dict(language=args.language, word_timestamps=True,
                    vad_filter=True, vad_parameters={"threshold": 0.25, "min_silence_duration_ms": 700, "speech_pad_ms": 500},
                    condition_on_previous_text=False, no_speech_threshold=0.85, log_prob_threshold=-1.5)
+    if getattr(args, "hotwords", None):       # E4: imiona serialu jako podpowiedź dla dekodera
+        options["hotwords"] = args.hotwords
     if args.whisper_batch:                    # B11: partie fragmentów naraz — kilka razy szybciej na mocnej karcie
         from faster_whisper import BatchedInferencePipeline
         pipe = cached(("whisper-batch", args.model, device), lambda: BatchedInferencePipeline(model))
@@ -427,7 +429,8 @@ def silero_path(vad):
     return None
 
 
-def gigaam_cues(audio, device, name=GIGAAM_MODEL, silence_ms=VAD_SILENCE_MS, max_s=VAD_MAX_S, vad_name="silero"):
+def gigaam_cues(audio, device, name=GIGAAM_MODEL, silence_ms=VAD_SILENCE_MS, max_s=VAD_MAX_S, vad_name="silero",
+                words_out=None):
     """GigaAM (wariant name z onnx-asr) z podziałem na fragmenty mowy przez Silero VAD."""
     import onnx_asr
 
@@ -465,6 +468,8 @@ def gigaam_cues(audio, device, name=GIGAAM_MODEL, silence_ms=VAD_SILENCE_MS, max
         for prev, nxt in zip(words, words[1:]):
             prev.end = min(nxt.start, prev.last + 0.3)
         cues += split_segment(words) if words else [(seg.start, seg.end, seg.text.strip(), None)]
+        if words_out is not None:
+            words_out += words
         print(tr('\r    rozpoznawanie mowy: {0}%', min(100, round(100 * seg.end / total))), end="", flush=True)
     print()
     return cues
@@ -680,12 +685,123 @@ def combine_asr(g_cues, w_words, w_cues):
     return [r[:3] for r in rows], variants
 
 
+ROVER_MODELS = ("gigaam-v3-e2e-rnnt", "gigaam-v4-e2e-rnnt")   # E4: dwa GigaAM + Whisper = trzy głosy
+NAME_MIN = 4                                  # E4: krótsze „imiona” ze słowniczka to zwykle ucięte rdzenie
+
+
+def vote_key(word):
+    return re.sub(r"[^\w]", "", word.lower().replace("ё", "е"))
+
+
+def load_names(path):
+    """E4: imiona serialu (oryginalna pisownia, po jednym w wierszu) — podpowiedź dla Whispera i głosowania."""
+    if not path:
+        return []
+    try:
+        names = [n.strip() for n in Path(path).read_text(encoding="utf-8").splitlines()]
+    except OSError:
+        return []
+    return [n for n in dict.fromkeys(names) if len(n) >= NAME_MIN and re.fullmatch(r"[\w-]+", n)]
+
+
+def owned_words(cues, words, radius=0.6):
+    """Słowa innego modelu przypisane do kwestii (środek słowa w kwestii albo najbliższa w promieniu)."""
+    owner = {}
+    for w in words:
+        mid = (w.start + w.end) / 2
+        dist = [(0 if c[0] <= mid <= c[1] else min(abs(mid - c[0]), abs(mid - c[1])), n) for n, c in enumerate(cues)]
+        best = min(dist, default=(9, -1))
+        if best[0] <= radius:
+            owner.setdefault(best[1], []).append(w)
+    return owner
+
+
+def _align(a, b):
+    """Para słów: dla każdego słowa a — słowo b w tym samym miejscu albo None; wstawki b przed słowem a (indeks)."""
+    import difflib
+    ka, kb = [vote_key(w) for w in a], [vote_key(w) for w in b]
+    match, inserts = [None] * len(a), {}
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ka, kb, autojunk=False).get_opcodes():
+        if op == "equal" or (op == "replace" and i2 - i1 == j2 - j1):
+            for k in range(i2 - i1):
+                match[i1 + k] = b[j1 + k]
+        elif op == "insert":
+            inserts[i1] = b[j1:j2]
+    return match, inserts
+
+
+def _respell(old, new, name=False):
+    """Nowe słowo z interpunkcją i wielką literą starego (GigaAM v3 ma najlepszą interpunkcję)."""
+    m = re.match(r"^(\W*)(.*?)(\W*)$", old)
+    core = re.sub(r"^\W+|\W+$", "", new)
+    if m.group(2)[:1].isupper() or name:      # wielka litera na początku zdania i w imieniu
+        core = core[:1].upper() + core[1:]
+    return m.group(1) + core + m.group(3)
+
+
+def rover_text(a, b, c, names=()):
+    """E4: głosowanie słowo po słowie. a = słowa GigaAM v3 (szkielet, interpunkcja), b = GigaAM v4, c = Whisper.
+    Zamiana słowa a, gdy b i c zgodnie słyszą inaczej albo gdy jeden z nich ma imię ze słowniczka, a a nie;
+    słowo a znika, gdy oba pozostałe go nie mają, a a było niepewne; wstawka, gdy b i c wstawiają to samo.
+    Zwraca (tekst, liczba zmian)."""
+    stems = {vote_key(n)[:6] for n in names}
+    is_name = lambda w: w is not None and len(vote_key(w)) >= NAME_MIN and vote_key(w)[:6] in stems
+    mb, ib = _align(a, b)
+    mc, ic = _align(a, c)
+    out, changes = [], 0
+    for i, word in enumerate(a + [None]):
+        extra_b, extra_c = ib.get(i, []), ic.get(i, [])
+        if extra_b and [vote_key(x) for x in extra_b] == [vote_key(x) for x in extra_c]:
+            out += [x.strip() for x in extra_b]
+            changes += 1
+        if word is None:
+            break
+        wb, wc = mb[i], mc[i]
+        ka, kb, kc = vote_key(word), wb and vote_key(wb), wc and vote_key(wc)
+        if kb and kc and kb == kc and kb != ka:
+            out.append(_respell(word, wc if re.sub(r"^\W+", "", wc)[:1].isupper() else wb, is_name(wb)))
+            changes += 1
+        elif not is_name(word) and (is_name(wb) and kb != ka or is_name(wc) and kc != ka):
+            out.append(_respell(word, wb if is_name(wb) else wc, True))
+            changes += 1
+        elif wb is None and wc is None and b and c and getattr(word, "probability", 1.0) < 0.5 \
+                and not re.search(r"[.!?…]$", word.strip()):
+            changes += 1                      # dwa modele nic tu nie słyszą, a GigaAM v3 był niepewny
+        else:
+            out.append(word.strip())
+    return " ".join(out).replace(" ,", ",").strip(), changes
+
+
+class _W(str):
+    """Słowo jako tekst z czasem i pewnością (dla rover_text)."""
+    def __new__(cls, w):
+        obj = str.__new__(cls, w.word)
+        obj.start, obj.end, obj.probability = w.start, w.end, getattr(w, "probability", None) or 1.0
+        return obj
+
+
+def rover_cues(cues, a_words, b_words, c_words, names=()):
+    """E4: kwestie GigaAM v3 (czasy, podział) z tekstem po głosowaniu trzech modeli."""
+    own = {k: owned_words(cues, ws) for k, ws in (("a", a_words), ("b", b_words), ("c", c_words))}
+    out, changed = [], 0
+    for n, cue in enumerate(cues):
+        a = [_W(w) for w in own["a"].get(n, [])]
+        if not a:
+            out.append(cue)
+            continue
+        text, k = rover_text(a, [_W(w) for w in own["b"].get(n, [])], [_W(w) for w in own["c"].get(n, [])], names)
+        changed += k
+        out.append((cue[0], cue[1], text or cue[2], *cue[3:]))
+    print(tr('    głosowanie trzech modeli: zmieniono {0} słów w {1} kwestiach', changed, len(cues)), flush=True)
+    return out
+
+
 def transcribe(args):
     device = use_torch_cuda_libs()
     audio, rate = load_wav(args.audio)
     mix = None
     if args.separate:
-        if args.engine == "ensemble" or args.sep_mix:   # Whisper radzi sobie lepiej na miksie (B1)
+        if args.engine in ("ensemble", "rover") or args.sep_mix:   # Whisper radzi sobie lepiej na miksie (B1)
             mix = to_mono16(audio, rate)
         if args.sep == "roformer":
             audio = separate_roformer(args.audio, rate, device)
@@ -709,6 +825,19 @@ def transcribe(args):
         write_cues(finish_cues(g_cues), args.out)
         write_cues(finish_cues(w_cues), args.out + ".whisper.srt")
         print(tr('    rozpoznano {0} kwestii (GigaAM) i {1} (Whisper)', len(g_cues), len(w_cues)))
+        return
+    if args.engine == "rover" and args.language == "ru":
+        # E4: GigaAM v3 (szkielet) i v4 na głosie z Demucsa, Whisper na miksie z imionami serialu jako podpowiedzią
+        names = load_names(getattr(args, "names", None))
+        args.hotwords = " ".join(names[:60]) or None
+        a_words, b_words, c_words = [], [], []
+        cues = gigaam_cues(audio, device, ROVER_MODELS[0], args.vad_silence_ms, args.vad_max_s, args.vad, a_words)
+        gigaam_cues(audio, device, ROVER_MODELS[1], args.vad_silence_ms, args.vad_max_s, args.vad, b_words)
+        whisper_cues(audio if mix is None else mix, args, device, c_words)
+        cues = rover_cues([c for c in cues if c[2]], a_words, b_words, c_words, names)
+        cues, dropped = drop_hallucinations(cues)
+        write_cues(finish_cues(cues), args.out)
+        print(tr('    rozpoznano {0} kwestii (głosowanie: GigaAM v3, GigaAM v4, Whisper)', len(cues)))
         return
     cues = None
     if args.engine == "parakeet":             # B11: NVIDIA Parakeet TDT v3 (25 języków europejskich)
@@ -1168,7 +1297,7 @@ class VoxCpmTTS:
 
 CLIP_CHECK_MIN = 0.75                         # X11: zgodność tekstu odczytanego z klipu z napisem (0–1)
 CLIP_RETRIES = 2                              # tyle razy kwestia jest nagrywana ponownie, gdy się nie zgadza
-CHECKED_ENGINES = ("xtts", "voxcpm")          # modele generatywne, które potrafią zgubić albo dopowiedzieć słowa
+CHECKED_ENGINES = ("xtts", "voxcpm", "chatterbox", "higgs", "zonos")   # modele generatywne: gubią albo dopowiadają słowa
 
 
 def _plain(text):
@@ -1311,6 +1440,171 @@ class ElevenLabsTTS:
         return np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
 
 
+GOOGLE_VOICE = "Charon"                       # E8: Google Chirp 3 HD — głos męski, spokojny
+GOOGLE_FREE_CHARS = 1_000_000                 # tyle znaków Chirp 3 HD miesięcznie za darmo (potem płatne)
+GOOGLE_PARALLEL = 4
+
+
+class GoogleTTS:
+    """E8: lektor Google Cloud Text-to-Speech, głosy Chirp 3 HD (pl-PL). Klucz API w GOOGLE_TTS_API_KEY
+    (albo GOOGLE_API_KEY) — z projektu Google Cloud z włączonym Text-to-Speech API. Głos: nazwa z listy
+    („Charon”, „Kore”…) albo pełna („pl-PL-Chirp3-HD-Charon”). Zużyte znaki liczone lokalnie na miesiąc."""
+    rate = 24000
+    API = "https://texttospeech.googleapis.com/v1/text:synthesize"
+
+    def __init__(self, voice):
+        self.key = (os.environ.get("GOOGLE_TTS_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+        if not self.key:
+            sys.exit(tr("Brak klucza Google: ustaw zmienną środowiskową GOOGLE_TTS_API_KEY i uruchom program ponownie."))
+        self.voice = self.voice_name(voice or GOOGLE_VOICE)
+        print(tr('    Google: głos {0}', self.voice), flush=True)
+
+    @staticmethod
+    def voice_name(voice):
+        voice = re.sub(r"\s*\(.*\)\s*$", "", voice).strip()
+        return voice if voice.count("-") >= 3 else f"pl-PL-Chirp3-HD-{voice}"
+
+    def request(self, body, timeout=120):
+        import base64, json, urllib.request, urllib.error
+        req = urllib.request.Request(self.API, data=json.dumps(body).encode("utf-8"), method="POST",
+                                     headers={"X-Goog-Api-Key": self.key, "Content-Type": "application/json"})
+        for attempt in range(6):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return base64.b64decode(json.loads(resp.read())["audioContent"])
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:300]
+                if e.code in (401, 403):
+                    sys.exit(tr("Google odrzucił klucz API albo Text-to-Speech API nie jest włączone ({0}): {1}",
+                                e.code, detail))
+                if e.code == 400:
+                    sys.exit(tr("Google: błędne zapytanie (np. nieznany głos {0}): {1}", self.voice, detail))
+                if e.code not in (429, 500, 502, 503, 504) or attempt == 5:
+                    sys.exit(tr("Google: błąd {0}: {1}", e.code, detail))
+            except (urllib.error.URLError, TimeoutError) as e:
+                if attempt == 5:
+                    sys.exit(tr("Google nie odpowiada: {0}", e))
+            time.sleep(min(60, 2 ** attempt))
+
+    def speak(self, text):
+        import io
+        data = self.request({"input": {"text": text},
+                             "voice": {"languageCode": "-".join(self.voice.split("-")[:2]), "name": self.voice},
+                             "audioConfig": {"audioEncoding": "LINEAR16", "sampleRateHertz": self.rate}})
+        if data[:4] == b"RIFF":               # LINEAR16 przychodzi z nagłówkiem WAV
+            with wave.open(io.BytesIO(data)) as w:
+                data = w.readframes(w.getnframes())
+        return np.frombuffer(data[: len(data) // 2 * 2], np.int16).astype(np.float32) / 32768
+
+
+def google_usage(chars=0, path=None):
+    """E8: znaki Google TTS zużyte w bieżącym miesiącu (plik w folderze modeli); chars > 0 dopisuje zużycie."""
+    import json
+    path = Path(path or MODELS / "google_tts_zuzycie.json")
+    month = time.strftime("%Y-%m")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if chars:
+        data[month] = data.get(month, 0) + chars
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data), encoding="utf-8")
+        except OSError:
+            pass
+    return data.get(month, 0)
+
+
+# Lektorzy z osobnego środowiska tts_env (transformers 5 — audio_env zostaje na 4.x): proces tts_worker.py
+WORKER_ENGINES = {"chatterbox": 24000, "higgs": 24000, "zonos": 44100}   # silnik -> częstotliwość klipów
+WORKER_NAMES = {"chatterbox": "Chatterbox V3", "higgs": "Higgs TTS 3", "zonos": "ZONOS3-Mini"}
+TTS_ENV = BASE / "tts_env" / "Scripts" / "python.exe"
+REFERENCE_TEXT = ("Dzień dobry. Za chwilę zobaczą Państwo film, który przeczytam dla Państwa po polsku. "
+                  "Proszę usiąść wygodnie i słuchać uważnie.")
+REFERENCE_VOICES = {"lektor": "Mężczyzna w średnim wieku, spokojny, wyraźny głos lektora",
+                    "lektorka": "Kobieta w średnim wieku, spokojny, wyraźny głos lektorki"}
+
+
+def reference_voice(voice, engine=None):
+    """Próbka głosu dla lektorów z tts_env: plik WAV użytkownika, gotowy głos ZONOS albo polski głos lektora
+    nagrany raz przez VoxCPM2 (audio_models/glosy/lektor.wav). Zwraca (ścieżka albo nazwa, tekst próbki)."""
+    voice = (voice or "").strip()
+    if voice and Path(voice).is_file():
+        return voice, ""
+    key = "lektorka" if voice.lower().startswith("lektorka") else "lektor" if not voice or voice.lower().startswith("lektor") else None
+    if key is None:
+        return voice, ""                      # np. gotowy głos ZONOS („Wyatt”)
+    path = MODELS / "glosy" / f"{key}.wav"
+    if not path.exists():
+        print(tr('    nagrywam polską próbkę głosu ({0}) przez VoxCPM2 — tylko raz', key), flush=True)
+        vox = VoxCpmTTS(REFERENCE_VOICES[key])
+        audio = trim_silence(vox.speak(REFERENCE_TEXT), vox.rate)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(vox.rate)
+            w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        del vox
+        import gc
+        gc.collect()
+        try:
+            import torch
+            torch.cuda.empty_cache()
+        except ImportError:
+            pass
+    return str(path), REFERENCE_TEXT
+
+
+class WorkerTTS:
+    """Chatterbox V3 / Higgs TTS 3 / ZONOS3-Mini: nagrywanie partiami w procesie tts_env (model wczytuje się
+    raz na wywołanie, więc kwestie idą hurtem — run(), a speak() to tylko awaryjnie jedna kwestia)."""
+
+    def __init__(self, engine, voice):
+        if not TTS_ENV.exists():
+            sys.exit(tr("Brak środowiska tts_env dla lektora {0} — uruchom install_tts.bat.", WORKER_NAMES[engine]))
+        self.engine, self.rate = engine, WORKER_ENGINES[engine]
+        self.voice, self.voice_text = reference_voice(voice, engine)
+        print(tr('    {0}: głos {1}', WORKER_NAMES[engine], Path(self.voice).name if self.voice else tr('domyślny')),
+              flush=True)
+
+    def run(self, texts):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = [{"text": text, "out": str(Path(tmp) / f"{k}.npy")} for k, text in enumerate(texts)]
+            spec = Path(tmp) / "zadania.json"
+            spec.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
+            env = dict(os.environ, HF_HOME=os.environ.get("HF_HOME", str(MODELS / "hf")), PYTHONIOENCODING="utf-8")
+            res = subprocess.run([str(TTS_ENV), str(BASE / "tts_worker.py"), "--engine", self.engine, "--jobs", str(spec),
+                                  "--voice", self.voice, "--voice-text", self.voice_text], env=env)
+            if res.returncode != 0:
+                sys.exit(tr("Lektor {0} zakończył się błędem (kod {1}).", WORKER_NAMES[self.engine], res.returncode))
+            return [np.load(job["out"]).astype(np.float32) / 32767 for job in jobs]
+
+    def speak(self, text):
+        return self.run([text])[0]
+
+
+def worker_clips(engine, checker, texts, rate):
+    """Nagrania kwestii lektorem z tts_env hurtem, z kontrolą klipów: niezgodne idą do ponownego nagrania
+    (też hurtem), zostaje najlepsza próba. Zwraca ({tekst: dźwięk}, ponownie nagranych, nadal niezgodnych)."""
+    made = {t: trim_silence(a, rate) for t, a in zip(texts, engine.run(texts))}
+    if checker is None:
+        return made, 0, 0
+    score = {t: clip_match(t, checker.heard(made[t], rate)) for t in texts if len(_plain(t)) >= 4}
+    redone = set()
+    for _ in range(CLIP_RETRIES):
+        bad = [t for t, v in score.items() if v < CLIP_CHECK_MIN]
+        if not bad:
+            break
+        redone.update(bad)
+        for t, audio in zip(bad, engine.run(bad)):
+            audio = trim_silence(audio, rate)
+            value = clip_match(t, checker.heard(audio, rate))
+            if value > score[t]:
+                made[t], score[t] = audio, value
+    return made, len(redone), sum(v < CLIP_CHECK_MIN for v in score.values())
+
+
 def trim_silence(audio, rate, threshold=0.01):
     loud = np.flatnonzero(np.abs(audio) > threshold)
     if not len(loud):
@@ -1340,7 +1634,9 @@ def tts(args):
         sys.exit(tr("Brak kwestii do przeczytania."))
     engines = {"xtts": lambda: XttsTTS(args.voice), "piper": lambda: PiperTTS(args.voice),
                "voxcpm": lambda: VoxCpmTTS(args.voice),
-               "elevenlabs": lambda: ElevenLabsTTS(args.voice, getattr(args, "model", None))}
+               "elevenlabs": lambda: ElevenLabsTTS(args.voice, getattr(args, "model", None)),
+               "google": lambda: GoogleTTS(args.voice),
+               **{name: (lambda name=name: WorkerTTS(name, args.voice)) for name in WORKER_ENGINES}}
     engine = cached(("tts", args.engine, args.voice, getattr(args, "model", None)), engines[args.engine])
     rate = engine.rate
     checker = None                            # X11: kontrola klipów przez rozpoznawanie mowy
@@ -1369,7 +1665,21 @@ def tts(args):
         if left is not None and cost > left:  # X13: stop przed wydaniem — plik i tak by nie powstał w całości
             sys.exit(tr("ElevenLabs: ten plik potrzebuje ok. {0} kredytów, a w abonamencie zostało {1} — "
                         "doładuj konto albo wybierz tańszy model (Flash).", cost, left))
-        workers = max(1, min(8, int(os.environ.get("MKV_ELEVEN_PARALLEL", ELEVEN_PARALLEL))))
+    if args.engine == "google":               # E8: darmowy miesięczny limit znaków — widać, ile z niego zostało
+        missing = list(dict.fromkeys(text for _, text in cues
+                                     if not (cache and (cache / clip_name(args, text)).exists())))
+        chars, used = sum(len(t) for t in missing), google_usage()
+        print(tr('    Google: {0} znaków do przeczytania (w tym miesiącu zużyto {1} z {2} darmowych)',
+                 chars, used, GOOGLE_FREE_CHARS), flush=True)
+        if used + chars > GOOGLE_FREE_CHARS:
+            print(tr('    Google: ten plik przekroczy darmowy limit miesięczny — nadwyżka jest płatna'), flush=True)
+            if os.environ.get("MKV_GOOGLE_PAID") != "1":
+                sys.exit(tr("Google: darmowy limit {0} znaków w tym miesiącu się skończy — przerwano. "
+                            "Ustaw MKV_GOOGLE_PAID=1, żeby czytać dalej płatnie.", GOOGLE_FREE_CHARS))
+    if args.engine in ("elevenlabs", "google"):
+        workers = max(1, min(8, int(os.environ.get("MKV_ELEVEN_PARALLEL" if args.engine == "elevenlabs"
+                                                   else "MKV_GOOGLE_PARALLEL",
+                                                   ELEVEN_PARALLEL if args.engine == "elevenlabs" else GOOGLE_PARALLEL))))
         if missing and workers > 1:
             from concurrent.futures import ThreadPoolExecutor
             done = 0
@@ -1382,8 +1692,22 @@ def tts(args):
                         np.save(tmp, (np.clip(audio, -1, 1) * 32767).astype(np.int16))
                         os.replace(tmp, saved)
                     done += 1
-                    progress(tr("ElevenLabs: nagrano"), done, len(missing))
+                    if args.engine == "google":
+                        google_usage(len(text))
+                    progress(tr("ElevenLabs: nagrano") if args.engine == "elevenlabs" else tr("Google: nagrano"),
+                             done, len(missing))
             print()
+    if args.engine in WORKER_ENGINES:         # lektor z tts_env: wszystkie brakujące kwestie jednym procesem
+        missing = list(dict.fromkeys(text for _, text in cues
+                                     if not (cache and (cache / clip_name(args, text)).exists())))
+        if missing:
+            made, redone, doubtful = worker_clips(engine, checker, missing, rate)
+            for text, audio in made.items():
+                if cache:
+                    saved = cache / clip_name(args, text)
+                    tmp = saved.with_suffix(".tmp.npy")
+                    np.save(tmp, (np.clip(audio, -1, 1) * 32767).astype(np.int16))
+                    os.replace(tmp, saved)
     clips, cursor, sped, late = [], 0.0, 0, 0
     for i, (start, text) in enumerate(cues):
         saved = cache / clip_name(args, text) if cache else None
@@ -1393,6 +1717,8 @@ def tts(args):
             audio = np.load(saved).astype(np.float32) / 32767
         else:
             audio, score, tries = checked_speak(engine, checker, text, rate)
+            if args.engine == "google":
+                google_usage(len(text))
             redone += tries > 0
             doubtful += score is not None and score < CLIP_CHECK_MIN
             if saved:
@@ -1430,7 +1756,9 @@ def tts(args):
         print(tr('    lektor: {0} kwestii zaczyna się ponad 1 s po czasie (za długi tekst przy szybkich dialogach)', late))
 
 
-QE_MODEL = "google/metricx-24-hybrid-xl-v2p6-bfloat16"   # ocena tłumaczenia bez wzorca (C5), Apache-2.0
+QE_MODELS = {"xl": "google/metricx-24-hybrid-xl-v2p6-bfloat16",      # ocena tłumaczenia bez wzorca (C5), Apache-2.0
+             "xxl": "google/metricx-24-hybrid-xxl-v2p6-bfloat16"}    # E7: 13 mld parametrów, ok. 26 GB karty
+QE_MODEL = QE_MODELS.get((os.environ.get("MKV_QE_MODEL") or "xl").lower(), os.environ.get("MKV_QE_MODEL"))
 QE_TOKENIZER = "google/mt5-xl"
 QE_TOKEN = 250089                             # logit tego tokenu to wynik MetricX (0 = idealnie, 25 = źle)
 
@@ -1530,7 +1858,8 @@ def main():
     t = sub.add_parser("transcribe")
     t.add_argument("audio")
     t.add_argument("out")
-    t.add_argument("--engine", choices=["whisper", "gigaam", "ensemble", "parakeet"], default="whisper")
+    t.add_argument("--engine", choices=["whisper", "gigaam", "ensemble", "parakeet", "rover"], default="whisper")
+    t.add_argument("--names", help="E4: plik z imionami serialu (po jednym w wierszu) — podpowiedź dla Whispera i głosowania")
     t.add_argument("--whisper-batch", type=int, default=0,
                    help=tr('Whisper w partiach po N fragmentów (np. 16; 0 = po kolei)'))
     t.add_argument("--model", default=WHISPER_MODEL, help=tr('model Whisper'))
@@ -1555,7 +1884,7 @@ def main():
     s = sub.add_parser("tts")
     s.add_argument("srt")
     s.add_argument("out")
-    s.add_argument("--engine", choices=["piper", "xtts", "voxcpm", "elevenlabs"], default="piper")
+    s.add_argument("--engine", choices=["piper", "xtts", "voxcpm", "elevenlabs", "google", *WORKER_ENGINES], default="piper")
     s.add_argument("--model", help=tr('ElevenLabs: model (np. eleven_multilingual_v2, eleven_v3, eleven_flash_v2_5)'))
     s.add_argument("--voice", help=tr('Piper: nazwa głosu; XTTS: nazwa wbudowanego głosu albo plik WAV z próbką'))
     s.add_argument("--cache", help=tr('folder na gotowe kwestie — pozwala wznowić przerwane generowanie'))

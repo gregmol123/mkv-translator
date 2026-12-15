@@ -34,7 +34,8 @@ def chips(tail: str) -> str:
     out = []
     for part in [p.strip() for p in tail.split(",") if p.strip()]:
         low = part.lower()
-        cls = "nogpu" if "zł" in low else "gpu" if low.startswith("limit") else "time"
+        cls = ("needgpu" if "tak" in low else "freegpu") if low.startswith("gpu") else \
+            "nogpu" if "zł" in low else "limit" if low.startswith("limit") else "time"
         out.append(f'<span class="chip {cls}">{html.escape(part)}</span>')
     return f'<div class="chips">{"".join(out)}</div>' if out else ""
 
@@ -197,6 +198,8 @@ code { font: 12.5px var(--mono); background: var(--chip-bg); padding: 0 4px; bor
 .chip.link:hover { text-decoration: underline; }
 .chip.gpu { background: var(--gpu-bg); color: var(--gpu); }
 .chip.nogpu { background: var(--ok-bg); color: var(--ok); }
+.chip.needgpu { background: var(--gpu-bg); color: var(--gpu); font-weight: 600; }
+.chip.freegpu { background: var(--ok-bg); color: var(--ok); }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .act { font: 500 13px var(--text); border: 0; border-radius: 7px; padding: 6px 12px; cursor: pointer; white-space: nowrap; }
 .act.run { background: var(--accent); color: var(--accent-fg); }

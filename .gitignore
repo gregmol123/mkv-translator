@@ -9,6 +9,9 @@
 !ui_en.py
 !requirements.txt
 !install_audio.bat
+!install_tts.bat
+!requirements-tts.lock
+!tts_worker.py
 !tlumacz.bat
 !unraid/
 !unraid/Dockerfile

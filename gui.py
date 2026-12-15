@@ -474,7 +474,7 @@ class QueueApp:
         check(g, 0, tr('rozpoznaj mowę z dźwięku'), self.whisper)
         ttk.Label(g, text=tr('Silnik:')).grid(row=1, column=0, sticky="w")
         ttk.Combobox(g, textvariable=self.asr, values=["GigaAM", "GigaAM-RNNT", "GigaAM-v4", "Whisper", "GigaAM+Whisper",
-                                                          "GigaAM-v4+Whisper"], width=18,
+                                                          "GigaAM-v4+Whisper", "GigaAM+v4+Whisper"], width=18,
                      state="readonly").grid(row=1, column=1, sticky="w", pady=2)
         # GigaAM zna tylko rosyjski — inne języki mowy zawsze rozpoznaje Whisper w wybranym rozmiarze
         ttk.Label(g, text=tr('Model Whisper:')).grid(row=2, column=0, sticky="w")
@@ -492,7 +492,7 @@ class QueueApp:
         self.voice = tk.StringVar()
         self.replace_audio = tk.BooleanVar(value=False)
         ttk.Label(g, text=tr('Silnik:')).grid(row=0, column=0, sticky="w")
-        lektor_box = ttk.Combobox(g, textvariable=self.lektor, values=[tr("brak"), "Piper", "XTTS-v2", "VoxCPM2", *ELEVEN_MODELS],
+        lektor_box = ttk.Combobox(g, textvariable=self.lektor, values=[tr("brak"), "Piper", "XTTS-v2", "VoxCPM2", *WORKER_TTS, *ELEVEN_MODELS, GOOGLE_NAME],
                                   width=26, state="readonly")
         lektor_box.grid(row=0, column=1, sticky="w", pady=2)
         lektor_box.bind("<<ComboboxSelected>>", lambda e: self.lektor_changed())
@@ -810,17 +810,18 @@ class QueueApp:
             self.repair_box.configure(values=[tr(self.AUTO), *models])
 
     def lektor_changed(self):
-        voices = {"Piper": PIPER_VOICES, "XTTS-v2": XTTS_VOICES, "VoxCPM2": VOXCPM_VOICES}.get(self.lektor.get(),
+        voices = {"Piper": PIPER_VOICES, "XTTS-v2": XTTS_VOICES, "VoxCPM2": VOXCPM_VOICES, GOOGLE_NAME: GOOGLE_VOICES,
+                  **{name: CLONE_VOICES for name in WORKER_TTS}}.get(self.lektor.get(),
                                                                     ELEVEN_VOICES if self.lektor.get() in ELEVEN_MODELS else [])
         self.voice_box.configure(values=voices, state="normal" if voices else "disabled")
         self.voice.set(voices[0] if voices else "")
-        self.sample_btn.configure(state="normal" if self.lektor.get() in ("XTTS-v2", "VoxCPM2") else "disabled")
+        self.sample_btn.configure(state="normal" if self.lektor.get() in ("XTTS-v2", "VoxCPM2", *WORKER_TTS) else "disabled")
         self.listen_btn.configure(state="normal" if voices else "disabled")
 
     def listen_voice(self):
         """Krótka próbka wybranego lektora (ElevenLabs zużywa na nią kilkadziesiąt znaków z abonamentu)."""
         name, voice = self.lektor.get(), self.voice.get().strip()
-        engine = {"Piper": "piper", "XTTS-v2": "xtts", "VoxCPM2": "voxcpm"}.get(name) or ("elevenlabs" if name in ELEVEN_MODELS else None)
+        engine = {"Piper": "piper", "XTTS-v2": "xtts", "VoxCPM2": "voxcpm", GOOGLE_NAME: "google", **WORKER_TTS}.get(name) or ("elevenlabs" if name in ELEVEN_MODELS else None)
         if not engine:
             return
         self.listen_btn.configure(state="disabled")
@@ -1881,7 +1882,7 @@ class QueueApp:
         self.tree.see(item)
         self.update_status()
         mkv = Path(self.tree.set(item, "dir")) / self.tree.set(item, "file")
-        lektor = {"Piper": "piper", "XTTS-v2": "xtts", "VoxCPM2": "voxcpm"}.get(self.lektor.get())
+        lektor = {"Piper": "piper", "XTTS-v2": "xtts", "VoxCPM2": "voxcpm", GOOGLE_NAME: "google", **WORKER_TTS}.get(self.lektor.get())
         tts_model = ELEVEN_MODELS.get(self.lektor.get())
         if tts_model:
             lektor = "elevenlabs"             # głos: gotowy z listy albo wpisany identyfikator/nazwa z konta

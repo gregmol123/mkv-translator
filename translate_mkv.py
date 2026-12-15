@@ -107,7 +107,7 @@ def source_order(source):
     return [l for l in (list(LANGS) if source == "auto" else [source]) if l != OUT["code"]]
 GOOGLE_CHAR_LIMIT = 4500
 CLAUDE_MODEL = "claude-opus-5-5"
-VERSION = "1.15"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
+VERSION = "1.16"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
 OLLAMA_MODEL = "gemma4:31b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")   # inny port = osobna instancja tylko dla programu
 # N7: jedno stałe okno kontekstu dla wszystkich zapytań — zmiana num_ctx wymusza w Ollamie pełne przeładowanie modelu
@@ -131,6 +131,8 @@ wcześniejszych kwestii tej samej osoby,
 - pola pomocnicze (jeśli występują) są tylko do wglądu — nie tłumacz ich i nie zwracaj: "kontekst" to kwestie \
 tuż przed tą partią, "dalej" to kwestie tuż po niej (zdanie bywa rozcięte między kwestie), a "przetlumaczone" to \
 wcześniejsze pary oryginał -> tłumaczenie — trzymaj się ich formy zwracania się (ty/Pan), rodzaju mówiących i pisowni,
+- pole "przyklady" (jeśli występuje) to zatwierdzone tłumaczenia podobnych kwestii z wcześniejszych odcinków tego serialu
+— wzór słownictwa, powiedzonek i stylu postaci; nie kopiuj ich, gdy sens jest inny,
 - pole "plec" (jeśli występuje) podaje płeć osoby mówiącej daną kwestię: K = kobieta, M = mężczyzna — użyj jej w formach
 o sobie samym (zrobiłam/zrobiłem, byłam/byłem, sama/sam); to oszacowanie z głosu, więc wyraźne formy w oryginale mają
 pierwszeństwo.
@@ -156,6 +158,8 @@ Rules:
 - helper fields (if present) are for reference only — do not translate or return them: "kontekst" holds the cues \
 just before this batch, "dalej" the cues just after it (a sentence may be split across cues), and "przetlumaczone" \
 earlier source -> translation pairs — keep their forms of address, speakers' genders and spellings consistent,
+- the "przyklady" field (if present) holds approved translations of similar lines from earlier episodes of this series —
+a model for vocabulary, catchphrases and the characters' style; do not copy them when the meaning differs,
 - the "plec" field (if present) gives the speaker's gender for a cue: K = female, M = male (estimated from the voice;
 explicit forms in the source take precedence).
 Reply with JSON only, no comments and no code blocks."""
@@ -273,8 +277,9 @@ def series_context(path, episode):
 
 
 # X16: ustawienia per serial (w słowniczku serialu, sekcja "ustawienia") — zastępują ustawienia okna dla tego serialu
-SERIES_KEYS = {"asr": ("gigaam", "gigaam-rnnt", "gigaam-v4", "whisper", "gigaam+whisper", "gigaam-v4+whisper"),
-               "lektor": ("", "piper", "xtts", "voxcpm", "elevenlabs"), "voice": None, "tts_model": None,
+SERIES_KEYS = {"asr": ("gigaam", "gigaam-rnnt", "gigaam-v4", "whisper", "gigaam+whisper", "gigaam-v4+whisper",
+                       "gigaam+v4+whisper"),
+               "lektor": ("", "piper", "xtts", "voxcpm", "chatterbox", "higgs", "zonos", "elevenlabs", "google"), "voice": None, "tts_model": None,
                "source": ("auto", "ru", "en", "uk"), "diarize": (True, False), "separate": (True, False)}
 
 
@@ -315,6 +320,65 @@ def remember_episode(path, episode, summary, cards):
         summaries[episode] = summary[:1500]
         summaries = dict(sorted(summaries.items())[-SUMMARIES_KEPT:])
     save_glossary(path, None, streszczenia=summaries, postacie=merge_cards(data.get("postacie"), cards))
+
+
+TM_GOOD = 2.0                                 # E6: para trafia do pamięci tłumaczeń serialu przy MetricX do tej wartości
+TM_MIN_WORDS = 4                              # E6: krótsze kwestie („Tak.”, „Co?”) nic nie wnoszą jako przykład
+TM_KEPT = 3000                                # E6: tyle par najwyżej pamięta słowniczek serialu (najnowsze)
+TM_EXAMPLES = 6                               # E6: tyle podobnych par trafia do każdej partii
+TM_PER_EPISODE = 150                          # E6: najwyżej tyle nowych par z jednego odcinka
+TM_WORD_RE = re.compile(r"\w{3,}")
+
+
+def tm_stems(text):
+    """E6: rdzenie słów do porównania kwestii (pierwsze 5 liter — odmiana rosyjska zmienia końcówki)."""
+    return {w[:5] for w in TM_WORD_RE.findall(text.lower()) if not w.isdigit()}
+
+
+class TranslationMemory:
+    """E6: pamięć tłumaczeń serialu — zatwierdzone pary (oryginał, tłumaczenie) z wcześniejszych odcinków; do każdej
+    partii dobiera kilka najbardziej podobnych (wspólne rdzenie słów, rzadkie ważą więcej) jako przykłady dla modelu."""
+
+    def __init__(self, pairs, episode=None):
+        import math
+        self.pairs = [p for p in pairs or [] if isinstance(p, (list, tuple)) and len(p) >= 2
+                      and (episode is None or len(p) < 3 or p[2] != episode)]   # nie podpowiadaj odcinkowi samego siebie
+        self.stems = [tm_stems(p[0]) for p in self.pairs]
+        df = {}
+        for st in self.stems:
+            for w in st:
+                df[w] = df.get(w, 0) + 1
+        n = len(self.pairs) + 1
+        self.idf = {w: math.log(n / c) for w, c in df.items()}
+
+    def __len__(self):
+        return len(self.pairs)
+
+    def examples(self, texts, limit=TM_EXAMPLES):
+        want = set().union(*map(tm_stems, texts)) if texts else set()
+        if not want or not self.pairs:
+            return []
+        scored = []
+        for k, st in enumerate(self.stems):
+            common = want & st
+            if len(common) >= 2 or (common and len(st) <= 3):
+                score = sum(self.idf.get(w, 0) for w in common) / (1 + 0.1 * len(st - want))
+                scored.append((score, k))
+        scored.sort(reverse=True)
+        return [[self.pairs[k][0], self.pairs[k][1]] for _, k in scored[:limit]]
+
+
+def remember_pairs(path, episode, pairs):
+    """E6: dopisuje zatwierdzone pary odcinka do pamięci tłumaczeń serialu (stare pary tego odcinka są zastępowane)."""
+    if not path or not pairs:
+        return 0
+    data = load_glossary_data(path)
+    seen = {p[0] for p in pairs}
+    old = [p for p in data.get("pamiec") or [] if isinstance(p, list) and len(p) >= 2
+           and p[0] not in seen and (len(p) < 3 or p[2] != episode)]
+    new = old + [[a, b, episode] for a, b in pairs[:TM_PER_EPISODE]]
+    save_glossary(path, None, pamiec=new[-TM_KEPT:])
+    return min(len(pairs), TM_PER_EPISODE)
 
 
 GLOSSARY_PROMPT_LIMIT = 80                   # tyle imion najwyżej trafia do polecenia (krótszy prompt = szybciej)
@@ -431,6 +495,13 @@ VOXCPM_VOICES = ["Mężczyzna w średnim wieku, spokojny, wyraźny głos lektora
                  "Starszy mężczyzna, niski, ciepły głos lektora filmowego",
                  "Kobieta w średnim wieku, spokojny, wyraźny głos lektorki",
                  "Młoda kobieta, jasny, pogodny głos"]
+GOOGLE_NAME = "Google Chirp 3 HD"           # E8: chmura Google, 1 mln znaków miesięcznie za darmo
+GOOGLE_VOICES = ["Charon (męski, spokojny)", "Orus (męski, stanowczy)", "Iapetus (męski, wyraźny)",
+                 "Algenib (męski, niski)", "Kore (żeński, stanowczy)", "Aoede (żeński, lekki)",
+                 "Sulafat (żeński, ciepły)"]
+# Lektorzy z tts_env (klonowanie z próbki): „Lektor”/„Lektorka” = polska próbka nagrana raz przez VoxCPM2
+WORKER_TTS = {"Chatterbox V3": "chatterbox", "Higgs TTS 3": "higgs", "ZONOS3-Mini": "zonos"}
+CLONE_VOICES = ["Lektor (męski, próbka VoxCPM2)", "Lektorka (żeński, próbka VoxCPM2)"]
 XTTS_VOICES = ["Damien Black", "Viktor Menelaos", "Aaron Dreschner", "Ana Florence", "Claribel Dervla"]
 
 
@@ -736,7 +807,8 @@ LEKTOR_LOUDNESS = "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000"   # loudnorm l
 
 
 LEKTOR_TITLE = "Polski lektor"                # początek nazwy ścieżki — po nim program rozpoznaje swoje ścieżki
-LEKTOR_NAMES = {"piper": "Piper", "xtts": "XTTS-v2", "voxcpm": "VoxCPM2", "elevenlabs": "ElevenLabs"}
+LEKTOR_NAMES = {"piper": "Piper", "xtts": "XTTS-v2", "voxcpm": "VoxCPM2", "chatterbox": "Chatterbox V3", "higgs": "Higgs TTS 3",
+                "zonos": "ZONOS3-Mini", "elevenlabs": "ElevenLabs", "google": "Google Chirp 3 HD"}
 
 
 def lektor_source(audio, orig):
@@ -1060,6 +1132,9 @@ def is_timeout(e):
     return isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower()
 
 
+RAW_MODELS = ("milmmt", "hy-mt", "hunyuan-mt")   # C6/E2: modele tłumaczące kwestia po kwestii, prompt z karty modelu
+
+
 class OllamaEngine:
     batch_size = 30
     parallel = 2             # ile partii tłumaczyć naraz (sens ma do wartości OLLAMA_NUM_PARALLEL)
@@ -1072,7 +1147,7 @@ class OllamaEngine:
         self.name = f"Ollama ({model})"
         self.line_mode = "translategemma" in model.lower()
         # C6: modele tłumaczące bez czatu (MiLMMT) — surowe zapytanie w formacie z karty modelu, kwestia po kwestii
-        self.raw_mode = "milmmt" in model.lower()
+        self.raw_mode = any(k in model.lower() for k in RAW_MODELS)
         self.think_off = not self.line_mode
         self.use_format = True
         self.fit_checked = False
@@ -1196,8 +1271,23 @@ class OllamaEngine:
         return [t for t, _ in items]
 
     def _raw(self, text):
-        """Jedna kwestia w formacie MiLMMT: "Translate this from X to Y:\nX: tekst\nY:" (/api/generate, raw)."""
+        """Jedna kwestia w formacie MiLMMT: "Translate this from X to Y:\nX: tekst\nY:" (/api/generate, raw);
+        E2: Hunyuan-MT / HY-MT — polecenie z karty modelu w czacie, ustawienia próbkowania z karty."""
         src, dst = LANGS[self.lang][0], TARGETS[OUT["code"]][0]
+        if "milmmt" not in self.model.lower():
+            messages = [{"role": "user", "content": f"Translate the following segment into {dst}, without additional "
+                                                    f"explanation.\n\n{' '.join(text.split())}"}]
+            body = {"model": self.model, "messages": messages, "stream": False,
+                    "options": {"num_ctx": 2048, "temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05}}
+            req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(body).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    return json.load(r).get("message", {}).get("content", "").strip()
+            except (urllib.error.URLError, OSError) as e:
+                if is_timeout(e):
+                    raise TransientError(tr('Ollama nie odpowiedziała w {0} min', 5))
+                raise OllamaDown(tr('utracono połączenie z Ollamą: {0}', e))
         body = {"model": self.model, "raw": True, "stream": False, "options": {"num_ctx": 2048, "stop": ["\n"]},
                 "prompt": f"Translate this from {src} to {dst}:\n{src}: {' '.join(text.split())}\n{dst}:"}
         req = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=json.dumps(body).encode("utf-8"),
@@ -1438,7 +1528,7 @@ def save_glossary(path, names, **parts):
                     "własny, wpisz go w \"pisownia\" i ustaw \"zablokuj\": true. Pole \"plec\": \"K\" albo "
                     "\"M\" mówi tłumaczowi, czy postać to kobieta, czy mężczyzna.",
             "imiona": dict(sorted(names.items()))}
-    for key in ("postacie", "streszczenia", "ustawienia"):
+    for key in ("postacie", "streszczenia", "ustawienia", "pamiec"):
         value = parts.get(key, old.get(key))
         if value:
             data[key] = value
@@ -2174,6 +2264,12 @@ def translate_cues(cues, engine, checkpoint=None, resume=True, glossary=None, qu
         if cards:
             print(tr('    karty postaci: {0} w tym odcinku (słowniczek serialu)', len(cards)))
 
+    # E6: pamięć tłumaczeń serialu — zatwierdzone pary z wcześniejszych odcinków jako przykłady w każdej partii
+    memory = TranslationMemory(load_glossary_data(glossary).get("pamiec"), getattr(engine, "episode", None)) \
+        if glossary is not None and os.environ.get("MKV_TM", "1") != "0" else None
+    if memory:
+        print(tr('    pamięć tłumaczeń serialu: {0} zatwierdzonych par jako przykłady', len(memory)))
+
     def translate_batch(pos):
         idx = todo[pos:pos + step]
         # kontekst: kwestie przed partią, 4 kwestie po niej (zdania rozcięte między kwestie) i ostatnie
@@ -2183,7 +2279,8 @@ def translate_cues(cues, engine, checkpoint=None, resume=True, glossary=None, qu
         context = {"kontekst": [flat[i] for i in todo[max(0, pos - 8):pos]],
                    "przetlumaczone": [[flat[i], saved[i]] for i in earlier],
                    "dalej": [flat[i] for i in todo[pos + step:pos + step + CONTEXT_NEXT]],
-                   "plec": {str(n): gender[i] for n, i in enumerate(idx, 1) if gender[i]}}
+                   "plec": {str(n): gender[i] for n, i in enumerate(idx, 1) if gender[i]},
+                   "przyklady": memory.examples([flat[i] for i in idx]) if memory else []}
         out = engine.translate([flat[i] for i in idx], context)
         for n, i in enumerate(idx):           # kwestia wróciła nieprzetłumaczona — przetłumacz ją osobno
             if n < len(out) and still_source(out[n], lang):
@@ -2237,6 +2334,14 @@ def translate_cues(cues, engine, checkpoint=None, resume=True, glossary=None, qu
         done, fixed = unify_names(flat, done, glossary)
         if fixed:
             print(tr('    słowniczek ({0}): ujednolicono zapis imion w {1} miejscach', glossary.name, fixed))
+    if qe_scores and glossary is not None and os.environ.get("MKV_TM", "1") != "0":
+        good = [(flat[i], done[i]) for i, sc in zip(todo_all, qe_scores)
+                if sc <= TM_GOOD and len(flat[i].split()) >= TM_MIN_WORDS and done[i] != flat[i]
+                and not segment_issues(flat[i], done[i], lang)]
+        good = list({a: (a, b) for a, b in good}.values())
+        kept = remember_pairs(glossary, getattr(engine, "episode", None), good)
+        if kept:
+            print(tr('    pamięć tłumaczeń serialu: dopisano {0} zatwierdzonych par', kept))
     if quality is not None:                   # X7: kwestie do przejrzenia — plik uwag dla „Do sprawdzenia”
         owner = [k for k, (_, _, segs) in enumerate(parts) for _ in segs]
         score = dict(zip(todo_all, qe_scores)) if qe_scores else {}
@@ -2746,6 +2851,7 @@ def process_subtitle(sub, args, engine):
     print(tr('    {0} kwestii, język: {1}', len(cues), LANGS[lang][0]))
     quality = {}
     write_srt(translate_cues(cues, engine, part, args.resume or not args.force, glossary_file(sub), quality), out)
+    part.unlink(missing_ok=True)              # N11: punkt kontrolny dopiero po zapisie napisów
     report_quality(sub, quality["verdict"], quality["summary"], len(cues), "napisy")
     print(tr('    zapisano {0}', out.name))
     return quality["verdict"]
@@ -2824,9 +2930,10 @@ ASR_PICK_BATCH = 40
 
 ASR_NAMES = {"gigaam": "GigaAM", "whisper": "Whisper", "gigaam+whisper": "GigaAM + Whisper",
              "gigaam-rnnt": "GigaAM RNNT + interpunkcja z modelu językowego",
-             "gigaam-v4": "GigaAM v4", "gigaam-v4+whisper": "GigaAM v4 + Whisper"}
+             "gigaam-v4": "GigaAM v4", "gigaam-v4+whisper": "GigaAM v4 + Whisper",
+             "gigaam+v4+whisper": "głosowanie GigaAM v3 + v4 + Whisper"}
 ASR_ENGINES = {"gigaam+whisper": "ensemble", "gigaam-rnnt": "gigaam",   # nazwa w programie -> silnik audio_tools.py
-               "gigaam-v4": "gigaam", "gigaam-v4+whisper": "ensemble"}
+               "gigaam-v4": "gigaam", "gigaam-v4+whisper": "ensemble", "gigaam+v4+whisper": "rover"}
 GIGAAM_V4 = "gigaam-v4-e2e-rnnt"     # GigaAM v4 z interpunkcją: w pomiarze 2× szybszy od GigaAM+Whisper przy podobnym WER   # nazwa w programie -> silnik audio_tools.py
 
 
@@ -3086,6 +3193,17 @@ def clean_after(mkv, code):
     return removed
 
 
+ASR_NAMES_LIMIT = 80                          # E4: tyle imion serialu trafia do rozpoznawania mowy
+
+
+def asr_names(glossary):
+    """E4: imiona serialu w oryginalnej pisowni (klucze słowniczka) — najczęstsze i zablokowane, od 4 liter."""
+    names = load_glossary(glossary) if glossary else {}
+    picked = [(k, e) for k, e in names.items() if len(k) >= 4 and (e.get("zablokuj") or sum(e.get("warianty", {}).values()) >= 2)]
+    picked.sort(key=lambda ke: (not ke[1].get("zablokuj"), -sum(ke[1].get("warianty", {}).values())))
+    return [k for k, _ in picked[:ASR_NAMES_LIMIT]]
+
+
 def transcribe(mkv, audio, args, tmp, engine=None, info=None, post=True):
     """Rozpoznaje mowę ze ścieżki dźwiękowej; zwraca (kwestie, język). Wynik zostaje w <nazwa>.rozpoznane.ru.srt
     (nazwa historyczna — plik może zawierać też inny język).
@@ -3173,6 +3291,13 @@ def transcribe(mkv, audio, args, tmp, engine=None, info=None, post=True):
             helper.append("--align")
         if asr in ("whisper", "gigaam+whisper", "gigaam-v4+whisper"):   # B11/B10: partie (9x szybciej, 12,1% zamiast 12,6%) + dokładne czasy
             helper += ["--whisper-batch", "16"] + (["--align"] if lang in ("ru", "en") else [])
+        if asr == "gigaam+v4+whisper":        # E4: głosowanie trzech modeli; imiona serialu jako podpowiedź
+            helper += ["--whisper-batch", "16"]
+            names = asr_names(glossary_file(mkv))
+            if names:
+                names_file = Path(tmp) / "imiona.txt"
+                names_file.write_text("\n".join(names), encoding="utf-8")
+                helper += ["--names", names_file]
         if asr not in ("gigaam", "gigaam-rnnt", "gigaam-v4") and getattr(args, "whisper_model", None):
             helper += ["--model", args.whisper_model]
         if surround:
@@ -4118,7 +4243,7 @@ def main():
                     help=tr('z --whisper: rozpoznawanie mówców (pyannote) — myślniki dialogowe i płeć mówiącego; wymaga HF_TOKEN'))
     ap.add_argument("--separate", action="store_true",
                     help=tr('z --whisper: przed rozpoznawaniem oddziel głos od muzyki i efektów (Demucs)'))
-    ap.add_argument("--lektor", choices=["piper", "xtts", "voxcpm", "elevenlabs"],
+    ap.add_argument("--lektor", choices=["piper", "xtts", "voxcpm", "chatterbox", "higgs", "zonos", "elevenlabs", "google"],
                     help=tr('dodaj ścieżkę polskiego lektora (wynik: <nazwa>.pl.mkv)'))
     ap.add_argument("--revoice", action="store_true",
                     help=tr('z --lektor: nagraj lektora od nowa (np. inny silnik) z polskich napisów zapisanych w pliku, bez ponownego tłumaczenia; poprzednia ścieżka "Polski lektor" zostaje zastąpiona'))
