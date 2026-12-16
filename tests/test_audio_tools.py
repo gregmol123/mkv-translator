@@ -276,7 +276,7 @@ def test_worker_tts_clips(monkeypatch, tmp_path):
     calls = []
 
     class Fake:
-        def run(self, texts):
+        def run(self, texts, seconds=None):
             calls.append(list(texts))
             return [__import__('numpy').full(2400, 0.5 if len(calls) > 1 else 0.2, 'float32') for _ in texts]
 
@@ -288,3 +288,10 @@ def test_worker_tts_clips(monkeypatch, tmp_path):
     made, redone, bad = a.worker_clips(Fake(), Checker(), texts, 24000)
     assert calls == [texts, ["Nie wiem, o czym pan mówi."]]   # „Tak.” za krótkie na kontrolę
     assert (redone, bad) == (1, 0) and made[texts[0]].max() > 0.4
+
+
+def test_clip_check_empty_audio():
+    """Pusty klip (lektor nic nie powiedział) nie wywraca kontroli — liczy się jako niezgodny."""
+    checker = a.ClipChecker.__new__(a.ClipChecker)
+    assert checker.heard(__import__('numpy').zeros(0, 'float32'), 24000) == ""
+    assert a.clip_match("Nie wiem, o czym pan mówi.", "") == 0.0

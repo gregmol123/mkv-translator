@@ -99,14 +99,15 @@ def main():
                             "-ar", "16000", str(wav)], check=True)
             systems = [("pyannote community-1", [str(ROOT / "audio_env" / "Scripts" / "python.exe"), "-c", PYANNOTE],
                         [str(ROOT)])]
-            systems += [(m.split("/")[-1], [args.sortformer_python, "-c", SORTFORMER], [m]) for m in args.models.split(",")]
+            systems += [(m.split("/")[-1], [args.sortformer_python, "-c", SORTFORMER], [m]) for m in args.models.split(",") if m]
             for name, cmd, extra in systems:
                 out = Path(tmp) / "turns.json"
                 out.unlink(missing_ok=True)
                 t.ollama_unload()
                 t0 = time.time()
                 res = subprocess.run(cmd + [str(wav), str(out)] + extra, capture_output=True, text=True,
-                                     encoding="utf-8", errors="replace")
+                                     encoding="utf-8", errors="replace",
+                                     env=dict(__import__("os").environ, PYTHONIOENCODING="utf-8"))
                 took = time.time() - t0
                 if res.returncode != 0 or not out.exists():
                     print(f"{film.stem[:40]} {name}: błąd — {(res.stderr or res.stdout).strip().splitlines()[-1:]}", flush=True)

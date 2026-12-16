@@ -1319,6 +1319,8 @@ class ClipChecker:
         self.model = whisper_model(WHISPER_MODEL, use_torch_cuda_libs())
 
     def heard(self, audio, rate):
+        if len(audio) < rate // 10:           # pusty albo urwany klip (model nic nie powiedział) — nic nie słychać
+            return ""
         import torch
         import torchaudio.functional as F
         wav = F.resample(torch.from_numpy(np.ascontiguousarray(audio, np.float32)), rate, 16000).numpy()
@@ -1518,6 +1520,7 @@ def google_usage(chars=0, path=None):
 
 # Lektorzy z osobnego środowiska tts_env (transformers 5 — audio_env zostaje na 4.x): proces tts_worker.py
 WORKER_ENGINES = {"chatterbox": 24000, "higgs": 24000, "zonos": 44100}   # silnik -> częstotliwość klipów
+WORKER_CHUNK = 150                            # tyle kwestii na jedno uruchomienie procesu tts_env (zapis po każdej partii)
 WORKER_NAMES = {"chatterbox": "Chatterbox V3", "higgs": "Higgs TTS 3", "zonos": "ZONOS3-Mini"}
 TTS_ENV = BASE / "tts_env" / "Scripts" / "python.exe"
 REFERENCE_TEXT = ("Dzień dobry. Za chwilę zobaczą Państwo film, który przeczytam dla Państwa po polsku. "
@@ -1567,10 +1570,12 @@ class WorkerTTS:
         print(tr('    {0}: głos {1}', WORKER_NAMES[engine], Path(self.voice).name if self.voice else tr('domyślny')),
               flush=True)
 
-    def run(self, texts):
+    def run(self, texts, seconds=None):
         import tempfile
+        seconds = seconds or {}
         with tempfile.TemporaryDirectory() as tmp:
-            jobs = [{"text": text, "out": str(Path(tmp) / f"{k}.npy")} for k, text in enumerate(texts)]
+            jobs = [{"text": text, "out": str(Path(tmp) / f"{k}.npy"), "seconds": seconds.get(text)}
+                    for k, text in enumerate(texts)]
             spec = Path(tmp) / "zadania.json"
             spec.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
             env = dict(os.environ, HF_HOME=os.environ.get("HF_HOME", str(MODELS / "hf")), PYTHONIOENCODING="utf-8")
@@ -1584,10 +1589,10 @@ class WorkerTTS:
         return self.run([text])[0]
 
 
-def worker_clips(engine, checker, texts, rate):
+def worker_clips(engine, checker, texts, rate, seconds=None):
     """Nagrania kwestii lektorem z tts_env hurtem, z kontrolą klipów: niezgodne idą do ponownego nagrania
     (też hurtem), zostaje najlepsza próba. Zwraca ({tekst: dźwięk}, ponownie nagranych, nadal niezgodnych)."""
-    made = {t: trim_silence(a, rate) for t, a in zip(texts, engine.run(texts))}
+    made = {t: trim_silence(a, rate) for t, a in zip(texts, engine.run(texts, seconds))}
     if checker is None:
         return made, 0, 0
     score = {t: clip_match(t, checker.heard(made[t], rate)) for t in texts if len(_plain(t)) >= 4}
@@ -1597,7 +1602,7 @@ def worker_clips(engine, checker, texts, rate):
         if not bad:
             break
         redone.update(bad)
-        for t, audio in zip(bad, engine.run(bad)):
+        for t, audio in zip(bad, engine.run(bad, seconds)):
             audio = trim_silence(audio, rate)
             value = clip_match(t, checker.heard(audio, rate))
             if value > score[t]:
@@ -1700,8 +1705,16 @@ def tts(args):
     if args.engine in WORKER_ENGINES:         # lektor z tts_env: wszystkie brakujące kwestie jednym procesem
         missing = list(dict.fromkeys(text for _, text in cues
                                      if not (cache and (cache / clip_name(args, text)).exists())))
-        if missing:
-            made, redone, doubtful = worker_clips(engine, checker, missing, rate)
+        room = {}                             # czas na kwestię (do następnej) — ZONOS dobiera do niego tempo
+        for k, (start_s, text) in enumerate(cues):
+            gap = cues[k + 1][0] - start_s if k + 1 < len(cues) else 6.0
+            room[text] = min(room.get(text, gap), max(gap, 0.5))
+        for start in range(0, len(missing), WORKER_CHUNK):   # partiami: przerwanie nie kasuje nagranych kwestii
+            if len(missing) > WORKER_CHUNK:
+                print(tr('    {0}: kwestie {1}–{2} z {3}', WORKER_NAMES[args.engine], start + 1,
+                         min(start + WORKER_CHUNK, len(missing)), len(missing)), flush=True)
+            made, again, bad = worker_clips(engine, checker, missing[start:start + WORKER_CHUNK], rate, room)
+            redone, doubtful = redone + again, doubtful + bad
             for text, audio in made.items():
                 if cache:
                     saved = cache / clip_name(args, text)

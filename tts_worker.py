@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 RATES = {"chatterbox": 24000, "higgs": 24000, "zonos": 44100}
+ZONOS_RATE, ZONOS_MAX_RATE, ZONOS_MIN_RATE = 15.5, 22.0, 9.0   # tempo ZONOS: zwykłe, najszybsze, dolna granica limitu
 # przypięte wersje kodu z Hugging Face (trust_remote_code) — przejrzane 15.12.2026
 HIGGS_REPO, HIGGS_REV = "multimodalart/higgs-audio-v3-tts-4b-transformers", "30f01593ee6a12efa586c92455afe4b76e45095d"
 ZONOS_REPO, ZONOS_REV = "Zyphra/ZONOS3-Mini-hf", "e39d30df560125d9c434acd5cb0e83e4c2d64e0d"
@@ -33,7 +34,7 @@ class Chatterbox:
         self.model = ChatterboxMultilingualTTS.from_pretrained(device=device, t3_model="v3")
         self.voice = voice
 
-    def speak(self, text):
+    def speak(self, text, seconds=None):
         wav = self.model.generate(text, language_id="pl", audio_prompt_path=self.voice or None)
         return wav.squeeze().float().cpu().numpy()
 
@@ -51,7 +52,7 @@ class Higgs:
             self.ref = (torch.from_numpy(wav), sr)
         self.voice_text = voice_text
 
-    def speak(self, text):
+    def speak(self, text, seconds=None):
         kw = {"temperature": 0.7, "top_p": 0.95}
         if self.ref is not None:
             kw.update(reference_audio=self.ref[0], reference_sample_rate=self.ref[1], reference_text=self.voice_text or None)
@@ -71,8 +72,15 @@ class Zonos:
         elif voice:
             self.kw["voice"] = voice          # głos z wydania (np. "Wyatt") — angielski akcent
 
-    def speak(self, text):
-        out = self.model.generate(text, language="pl", **self.kw)
+    def speak(self, text, seconds=None):
+        size = len(text.encode("utf-8"))
+        # tempo (bajty UTF-8 na sekundę) dopasowane do czasu na kwestię: bez tego ZONOS mówi wolno, a ok. 10% klipów
+        # „rozjeżdża się” (model nie kończy) — stąd też limit długości: najwyżej ZONOS_MIN_RATE bajtów/s + 1 s
+        rate = min(ZONOS_MAX_RATE, max(ZONOS_RATE, size / max(0.5, 0.9 * seconds))) if seconds else ZONOS_RATE
+        frames = max(45, int(15 * (size / ZONOS_MIN_RATE + 1.0)))   # 15 ramek kodeka na sekundę, co najmniej 3 s
+        # (krótkie „Tak.”, „Hura!” przy ciaśniejszym limicie wychodziły puste)
+        out = self.model.generate(text, language="pl", condition_values={"speaking_rate": rate},
+                                  max_new_frames=frames, **self.kw)
         return np.asarray(out.waveform, dtype=np.float32)
 
 
@@ -93,7 +101,7 @@ def main():
     print(f"    {NAMES[args.engine]} ({device}) — wczytuję model...", flush=True)
     engine = ENGINES[args.engine](args.voice, args.voice_text, device)
     for n, job in enumerate(jobs, 1):
-        audio = engine.speak(job["text"])
+        audio = engine.speak(job["text"], job.get("seconds"))
         out = Path(job["out"])
         tmp = out.with_suffix(".tmp.npy")
         np.save(tmp, (np.clip(audio, -1, 1) * 32767).astype(np.int16))

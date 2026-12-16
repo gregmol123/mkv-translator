@@ -59,10 +59,10 @@ Kolejność: najpierw widoczność i odporność kolejki (N1–N4), bo bez znacz
 ## Później — eksperymenty
 
 - [ ] **E1** llama-server z przyspieszaczem MTP Gemmy 4 zamiast Ollamy (do ~2× szybsze generowanie) - ok. 8–12 h, limit średni, GPU: tak
-- [ ] **E2** Nowi kandydaci w `mt_bench`: Hunyuan-MT-7B, Bielik-11B-v3 - ok. 3–4 h, limit mały, GPU: tak
-- [ ] **E3** Whisper large-v3-turbo w partiach, jeśli Whisper zostanie - ok. 2 h, limit mały, GPU: tak
+- [x] **E2** Nowi kandydaci w `mt_bench`: Hunyuan-MT-7B, Bielik-11B-v3 (zrobione 16.12: 360 kwestii z 3 odcinków — HY-MT1.5-7B MetricX 4,37 i 2× szybszy niż gemma4:31b 4,57, ale 1 usterka; Bielik-11B-v3.2 6,37, 85 słabych, 20 usterek — odpada; HY-MT jako opcja) - ok. 3–4 h, limit mały, GPU: tak
+- [x] **E3** Whisper large-v3-turbo w partiach, jeśli Whisper zostanie (zrobione 16.12: 4×240 s — turbo WER 12,0% wobec large-v3 12,8%, ok. 3× szybszy; GigaAM+turbo 12,0%) - ok. 2 h, limit mały, GPU: tak
 - [x] **E4** Głosowanie słowo po słowie między modelami mowy z podpowiedzią imion (zrobione 15.12: opcja „GigaAM+v4+Whisper”; pomiar 4×240 s: WER 13,9%, z imionami 13,6%, obecne GigaAM+Whisper 13,2% — domyślne bez zmian) - ok. 6–8 h, limit średni, GPU: tak
-- [ ] **E5** Rozpoznawanie mówców Sortformer kontra obecne na 2–3 odcinkach - ok. 4–6 h, limit średni, GPU: tak
+- [x] **E5** Rozpoznawanie mówców Sortformer kontra obecne na 2–3 odcinkach (zrobione 16.12: 3 odcinki × 20 min — Sortformer v2.1 jednolitość 53% wobec pyannote 45%, myślniki 40% wobec 39%, ale najwyżej 4 mówców (pyannote ~8); v1 dużo gorszy; zostaje pyannote) - ok. 4–6 h, limit średni, GPU: tak
 - [x] **E6** Pamięć tłumaczeń serialu (zatwierdzone pary jako przykłady w poleceniu) (gotowe w kodzie, wejdzie do 1.16: pary z MetricX ≤ 2 trafiają do słowniczka serialu, do każdej partii 6 najbardziej podobnych jako przykłady; próba na 2 odcinkach: 35 par z 1. odcinka użytych w 2.) - ok. 6–8 h, limit średni, GPU: tak
 - [x] **E7** MetricX-24 XXL zamiast XL, jeśli pamięć karty pozwoli (zrobione 15.12: XXL jako opcja MKV_QE_MODEL=xxl; test 216 kwestii — trafność podobna do XL, lepiej tylko na nieprzetłumaczonych, 5× wolniej i 25 GB karty, więc domyślnie zostaje XL) - ok. 1–2 h, limit mały, GPU: tak
 - [x] **E8** Lektor Google Chirp 3 HD (milion znaków miesięcznie za darmo) (gotowe w kodzie, wejdzie do 1.16: lektor „Google Chirp 3 HD”, klucz GOOGLE_TTS_API_KEY, licznik darmowego miliona znaków; nie sprawdzony na koncie — brak klucza) - ok. 3–4 h, limit mały, GPU: nie

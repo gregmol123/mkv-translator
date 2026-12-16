@@ -333,6 +333,7 @@ EN = {
     'Dziennik': 'Log',
     'Próbka głosu...': 'Voice sample...',
     'Odsłuchaj': 'Listen',
+    '    {0}: kwestie {1}–{2} z {3}': '    {0}: lines {1}–{2} of {3}',
     '    nagrywam polską próbkę głosu ({0}) przez VoxCPM2 — tylko raz': '    recording a Polish voice sample ({0}) with VoxCPM2 — only once',
     'Brak środowiska tts_env dla lektora {0} — uruchom install_tts.bat.': 'No tts_env environment for the {0} voice-over — run install_tts.bat.',
     '    {0}: głos {1}': '    {0}: voice {1}',

@@ -107,11 +107,12 @@ def source_order(source):
     return [l for l in (list(LANGS) if source == "auto" else [source]) if l != OUT["code"]]
 GOOGLE_CHAR_LIMIT = 4500
 CLAUDE_MODEL = "claude-opus-5-5"
-VERSION = "1.16"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
+VERSION = "1.17"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
 OLLAMA_MODEL = "gemma4:31b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")   # inny port = osobna instancja tylko dla programu
 # N7: jedno stałe okno kontekstu dla wszystkich zapytań — zmiana num_ctx wymusza w Ollamie pełne przeładowanie modelu
 OLLAMA_CTX = int(os.environ.get("MKV_NUM_CTX", "8192"))
+OLLAMA_MAX_OUT = 6000                         # limit tokenów odpowiedzi: zapętlony model kończy się błędem po minucie, nie po 15
 
 
 SYSTEM_PROMPT = """Jesteś zawodowym tłumaczem napisów filmowych z {source} na polski.
@@ -1157,7 +1158,7 @@ class OllamaEngine:
 
     def _chat(self, messages, attempt=1, fmt=None):
         body = {"model": self.model, "messages": messages, "stream": False,
-                "options": {"num_ctx": OLLAMA_CTX}}  # temperatura domyślna: obniżona zapętla gemma4
+                "options": {"num_ctx": OLLAMA_CTX, "num_predict": OLLAMA_MAX_OUT}}  # temperatura domyślna: obniżona zapętla gemma4
         if fmt is not None and self.use_format:
             body["format"] = fmt
         if self.think_off:

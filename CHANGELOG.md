@@ -4,6 +4,15 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+## [1.17] — 2026-12-16
+
+### Poprawione
+
+- Lektorzy Chatterbox V3, Higgs TTS 3 i ZONOS3-Mini zapisują nagrane kwestie co 150 — przerwanie nie kasuje już całej pracy, a wznowienie rusza od miejsca zatrzymania.
+- ZONOS3-Mini: tempo dopasowane do czasu kwestii i limit długości klipu (wcześniej mówił za wolno, ok. 10% klipów się „rozjeżdżało”); krótkie wtrącenia („Tak.”, „Hura!”) nie wychodzą już puste.
+- Pusty klip lektora nie zatrzymuje kontroli klipów Whisperem — idzie do ponownego nagrania.
+- Limit długości odpowiedzi modelu tłumaczącego: zapętlony model kończy się szybkim ponowieniem zamiast 15 minut czekania.
+
 ## [1.16] — 2026-12-15
 
 ### Dodane
