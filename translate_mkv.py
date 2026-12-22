@@ -107,7 +107,7 @@ def source_order(source):
     return [l for l in (list(LANGS) if source == "auto" else [source]) if l != OUT["code"]]
 GOOGLE_CHAR_LIMIT = 4500
 CLAUDE_MODEL = "claude-opus-5-5"
-VERSION = "1.17"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
+VERSION = "1.18"                            # numer wydania (GitHub Releases) — w tytule okna, dzienniku i --version
 OLLAMA_MODEL = "gemma4:31b"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")   # inny port = osobna instancja tylko dla programu
 # N7: jedno stałe okno kontekstu dla wszystkich zapytań — zmiana num_ctx wymusza w Ollamie pełne przeładowanie modelu
