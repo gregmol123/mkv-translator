@@ -4,6 +4,10 @@ Format według [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/). Wersje 
 
 ## [Niewydane]
 
+### Poprawione
+
+- Rosyjskie słowa w polskich napisach („Wпрочем”, „квартиры”): program wykrywa każde słowo z cyrylicą, także całe (wcześniej tylko sklejone z dwóch alfabetów), i na końcu poprawia takie kwestie osobno, wskazując modelowi słowo do zamiany. Nazwiska i skróty, z którymi model sobie nie poradzi, zapisuje polskimi literami.
+
 ## [1.17] — 2026-12-16
 
 ### Poprawione

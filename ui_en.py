@@ -463,6 +463,7 @@ EN = {
     'MetricX po naprawie: przyjęto {0} z {1} poprawek (pozostałe nie poprawiły wyniku)': 'MetricX after repair: accepted {0} of {1} fixes (the rest did not improve the score)',
     'naprawa: {0} podejrzanych kwestii (+{1} sąsiednich) — po {2} naraz, z kontekstem': 'repair: {0} suspicious lines (+{1} neighbouring) — {2} at a time, with context',
     'naprawa: {0} nadal źle — druga próba ({1})': 'repair: {0} still wrong — second attempt ({1})',
+    'słowa pozostawione cyrylicą: poprawiono {0} z {1} kwestii': 'words left in Cyrillic: fixed {0} of {1} cues',
     'UWAGA: obok jest druga, niedawno zmieniana kolejka ({0}) — pewnie z drugiej kopii programu. Uruchamiaj jedną kopię, inaczej zmiany rozjeżdżają się między kolejkami.': 'WARNING: there is a second, recently changed queue ({0}) — probably from another copy of the program. Run one copy, otherwise changes drift apart between the queues.',
     'UWAGA: plik kolejki jest uszkodzony i nie ma czytelnej kopii — zachowany jako {0}.uszkodzony-…': 'WARNING: the queue file is damaged and there is no readable copy — kept as {0}.uszkodzony-…',
     'UWAGA: plik kolejki był uszkodzony albo go brakowało — wczytano kopię {0}.': 'WARNING: the queue file was damaged or missing — loaded the copy {0}.',

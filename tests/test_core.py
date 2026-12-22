@@ -858,3 +858,31 @@ def test_asr_names_for_voting(tmp_path):
                            "Пётр": {"pisownia": "Piotr", "warianty": {"Piotr": 1}}})
     assert t.asr_names(path) == ["Тарас", "Кулибин"]
     assert t.ASR_ENGINES["gigaam+v4+whisper"] == "rover"
+
+
+def test_whole_cyrillic_word_is_flagged():
+    src = "Влез в первую попавшуюся квартиру и всё перевернул."
+    assert "w języku oryginału" in t.segment_issues(src, "Włamał się do pierwszej lepszej квартиры i wszystko wywrócił.", "ru")
+    assert not t.segment_issues("Это буква Ъ в конце слова.", "To litera Ъ na końcu słowa.", "ru")
+
+
+def test_fix_foreign_asks_model_then_falls_back(monkeypatch):
+    class Fake(t.OllamaEngine):
+        def __init__(self, answers):
+            self.answers, self.asked = answers, []
+
+        def _chat(self, messages, attempt=1, fmt=None):
+            ask = json.loads(messages[1]["content"])
+            self.asked.append(ask["obce"])
+            return json.dumps({"napis": self.answers.get(ask["napis"], ask["napis"])}, ensure_ascii=False)
+
+    flat = ["Влез в чужую квартиру и ушёл.", "Впрочем, это уже детали.", "Дело Олега из УБОП.", "Он сел в салоне.", "Привет."]
+    done = ["Włamał się do cudzej квартиры i wyszedł.", "Wпрочем, to już szczegóły.", "Sprawa Oлега z UBOП.",
+            "Usiadł w салоnie.", "Cześć."]
+    eng = Fake({done[0]: "Włamał się do cudzego mieszkania i wyszedł."})
+    monkeypatch.setattr(t, "repair_engine", lambda main: eng)
+    out, fixed, found = t.fix_foreign(flat, done, eng, "ru")
+    assert out[0] == "Włamał się do cudzego mieszkania i wyszedł."        # poprawka modelu
+    assert out[1] == "Zresztą, to już szczegóły." and out[2] == "Sprawa Olega z UBOP."    # awaryjnie bez modelu
+    assert out[3] == done[3] and out[4] == "Cześć."                        # zwykłego słowa nie zgadujemy
+    assert (fixed, found) == (3, 4) and ["квартиры"] in eng.asked

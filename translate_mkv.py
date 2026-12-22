@@ -1606,6 +1606,13 @@ LOOP_RE = re.compile(r"\b(\w+)(?:\W+\1\b){4,}", re.IGNORECASE)      # 5 razy to 
 REPEAT_RE = re.compile(r"(?<![\w-])(\w+(?:-\w+)*)(?:\W+\1(?!\w)){1,}", re.IGNORECASE)
 # słowo sklejone z dwóch alfabetów ("sukinсына") — model wtrącił kawałek oryginału
 MIXED_RE = re.compile(r"[^\W\d_а-яёіїєґ][а-яёіїєґ]|[а-яёіїєґ][^\W\d_а-яёіїєґ]", re.IGNORECASE)
+CYR_WORD_RE = re.compile(r"[^\W\d_]*[\u0400-\u04ff][^\W\d_]*")
+
+
+def foreign_words(text):
+    """Słowa z cyrylicą, które zostały w tłumaczeniu — sklejone ("Wпрочем") i całe ("квартиры"); pojedyncza
+    litera może być cytatem (litera „Ъ”), więc się nie liczy."""
+    return [w for w in CYR_WORD_RE.findall(text) if len(w) > 1]
 
 
 TARGET_CPS = 15          # wygodna szybkość czytania polskich napisów (znaki na sekundę)
@@ -1643,7 +1650,7 @@ def segment_issues(src, out, lang):
     # "Rick.", "Deb!", "Jim Clark.", "Hm?" — imiona i wykrzykniki brzmią po polsku tak samo; to nie błąd
     # (tylko dla alfabetu łacińskiego — z cyrylicy nawet imię trzeba zapisać po polsku: Саша -> Sasza)
     same_ok = lang not in ("ru", "uk") and len(words) <= 3 and all(w[0].isupper() or len(w) <= 3 for w in words)
-    if still_source(out, lang) and not same_ok or lang in ("ru", "uk") and MIXED_RE.search(out):
+    if still_source(out, lang) and not same_ok or lang in ("ru", "uk") and (MIXED_RE.search(out) or foreign_words(out)):
         found.append("w języku oryginału")
     elif not out.strip() or out.strip() == src.strip() and not same_ok:
         found.append("nieprzetłumaczone")
@@ -1769,6 +1776,71 @@ def repair_segments(flat, done, engine, lang, extra=()):
     return done, len(bad) - len(left), len(bad)
 
 
+FOREIGN_PROMPT = """W polskim napisie filmowym zostały słowa zapisane cyrylicą (w całości albo częściowo).
+Dostajesz JSON: "oryginal" (tekst źródłowy), "napis" (polski napis z błędem) i "obce" (słowa do zamiany).
+Zastąp słowa z listy "obce" poprawnymi polskimi odpowiednikami we właściwej formie; nazwiska i nazwy zapisz polskimi
+literami (Кузнецова -> Kuzniecowa), skróty po polsku (МВД -> MSW). Reszty napisu nie zmieniaj, chyba że wymaga tego
+gramatyka. W odpowiedzi nie może być ani jednej litery cyrylicy. Zwróć wyłącznie JSON: {"napis": "..."}"""
+FOREIGN_PROMPT_EN = """An English movie subtitle still contains words written in Cyrillic (fully or partly).
+You get JSON: "oryginal" (source text), "napis" (the faulty subtitle) and "obce" (words to replace).
+Replace the words listed in "obce" with correct English equivalents; transliterate names. Leave the rest unchanged
+unless grammar requires it. The answer must not contain any Cyrillic letter. Return only JSON: {"napis": "..."}"""
+# słowa, przy których model uparcie zostawia cyrylicę (klucz: zapis ru_translit)
+FOREIGN_FALLBACK = {"wproczem": "zresztą"}
+
+
+def latin_word(word):
+    """Zapis nazwiska, nazwy albo skrótu polskimi literami ("Oлега" -> "Olega", "UBOП" -> "UBOP");
+    zwykłe słowo zostaje bez zmian — sama zamiana liter nie zrobiłaby z niego polskiego."""
+    import unicodedata
+    word = unicodedata.normalize("NFKC", word)
+    out = re.sub(r"(sz|cz|c|ż|ł)ie", r"\1e", ru_translit(word))      # е po tych spółgłoskach to samo "e"
+    out = re.sub(r"ł(?=[ie])", "l", out)
+    known = FOREIGN_FALLBACK.get(out) if OUT["code"] == "pl" else None
+    if not known and not word[0].isupper():
+        return word
+    out = known or out
+    return out.upper() if word.isupper() else out.capitalize() if word[0].isupper() else out
+
+
+def fix_foreign(flat, done, engine, lang):
+    """Kwestie, w których po naprawie nadal są słowa cyrylicą: model dostaje gotowy napis ze wskazanymi słowami
+    do zamiany (samo ponowne tłumaczenie zwykle powtarza ten sam błąd); gdy i to zawiedzie, nazwy i skróty
+    zapisuje latin_word. Zwraca (tłumaczenia, poprawione, wykryte)."""
+    bad = [i for i in range(len(flat)) if foreign_words(done[i])] if lang in ("ru", "uk") else []
+    if not bad:
+        return done, 0, 0
+    done = list(done)
+    helper = repair_engine(engine)
+
+    def one(i):
+        old = done[i]
+        system = FOREIGN_PROMPT if OUT["code"] == "pl" else FOREIGN_PROMPT_EN
+        for _ in range(3 if helper else 0):
+            ask = {"oryginal": flat[i], "napis": old, "obce": foreign_words(old)}
+            try:
+                raw = helper._chat([{"role": "system", "content": system},
+                                    {"role": "user", "content": json.dumps(ask, ensure_ascii=False)}])
+                new = " ".join(str(json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["napis"]).split())
+            except ToolDown:
+                raise
+            except (FatalError, ValueError, KeyError, TypeError):
+                continue
+            if new and 0.5 * len(old) <= len(new) <= 1.6 * len(old) + 10 and not segment_issues(flat[i], new, lang):
+                return keep_dash(flat[i], new)
+        return CYR_WORD_RE.sub(lambda m: latin_word(m.group()) if len(m.group()) > 1 else m.group(), old)
+
+    with ThreadPoolExecutor(max_workers=REPAIR_PARALLEL) as pool:
+        results = list(pool.map(one, bad))
+    if cancel.is_set():
+        raise Cancelled
+    for i, new in zip(bad, results):
+        done[i] = new
+    fixed = sum(not foreign_words(done[i]) for i in bad)
+    print(tr('    słowa pozostawione cyrylicą: poprawiono {0} z {1} kwestii', fixed, len(bad)))
+    return done, fixed, len(bad)
+
+
 ITALIC_RE = re.compile(r"^\s*<i>(.*)</i>\s*$", re.S)
 
 
@@ -1813,7 +1885,7 @@ def shorten_fast(cues, engine, limit=20, target=17):
         # tylko rzeczywiste skrócenie bez obcego języka; nie krótsze niż 40% oryginału, chyba że model
         # trafił w zadaną długość (bardzo krótko wyświetlana kwestia musi stracić więcej)
         floor = min(0.4 * len(old), 0.6 * most)
-        ok = bool(new) and floor <= len(new) <= len(old) and not cyrillic_ratio(new) > 0.1
+        ok = bool(new) and floor <= len(new) <= len(old) and not foreign_words(new)
         results.setdefault(n, []).append((new if ok else old, ok and len(new) < len(old)))
     cues, changed = list(cues), 0
     for n, (i, italic, inner) in enumerate(todo):
@@ -1858,7 +1930,7 @@ def lektor_script(srt, engine, out):
     changed = 0
     for (i, old, most), text in zip(todo, new):
         text = " ".join(str(text).split())
-        if text and min(0.4 * len(old), 0.6 * most) <= len(text) < len(old) and not cyrillic_ratio(text) > 0.1:
+        if text and min(0.4 * len(old), 0.6 * most) <= len(text) < len(old) and not foreign_words(text):
             cues[i] = Cue(cues[i].start, cues[i].end, cues[i].extra, text)
             changed += 1
     write_srt(cues, out)
@@ -2328,6 +2400,8 @@ def translate_cues(cues, engine, checkpoint=None, resume=True, glossary=None, qu
     if quality is not None:                   # X2: „zrobiłem” u kobiety, „zrobiłam” u mężczyzny
         done, fixed_gender, _ = fix_first_person(flat, done, gender, engine, lang)
         repaired += fixed_gender
+        done, fixed_foreign, _ = fix_foreign(flat, done, engine, lang)
+        repaired += fixed_foreign
     left = sum(still_source(done[i], lang) for i in range(len(flat)) if any(c.isalpha() for c in flat[i]))
     if left > max(3, 0.2 * len(flat)):
         raise FatalError(tr('tłumaczenie nie powiodło się: {0} z {1} kwestii zostało nieprzetłumaczonych', left, len(flat)))
