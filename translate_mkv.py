@@ -1785,6 +1785,16 @@ FOREIGN_PROMPT_EN = """An English movie subtitle still contains words written in
 You get JSON: "oryginal" (source text), "napis" (the faulty subtitle) and "obce" (words to replace).
 Replace the words listed in "obce" with correct English equivalents; transliterate names. Leave the rest unchanged
 unless grammar requires it. The answer must not contain any Cyrillic letter. Return only JSON: {"napis": "..."}"""
+# słowa zastąpione lukami: model, który widzi obce słowo, często je przepisuje
+GAP_PROMPT = """W polskim napisie filmowym brakuje słów — każde brakujące miejsce oznacza [...].
+Dostajesz JSON: "oryginal" (tekst źródłowy) i "napis" (polski napis z lukami). Wpisz w luki polskie słowa zgodne
+z oryginałem i popraw formę sąsiednich słów, jeśli wymaga tego gramatyka; nazwiska i nazwy zapisz polskimi literami
+(Кузнецова -> Kuzniecowa), skróty po polsku (МВД -> MSW). Reszty nie zmieniaj. Pisz wyłącznie polskimi literami.
+Zwróć wyłącznie JSON: {"napis": "..."}"""
+GAP_PROMPT_EN = """Words are missing from an English movie subtitle — each gap is marked [...].
+You get JSON: "oryginal" (source text) and "napis" (the subtitle with gaps). Fill the gaps with English words that
+match the source and fix the grammar of neighbouring words if needed; transliterate names. Leave the rest unchanged.
+Use Latin letters only. Return only JSON: {"napis": "..."}"""
 # słowa, przy których model uparcie zostawia cyrylicę (klucz: zapis ru_translit)
 FOREIGN_FALLBACK = {"wproczem": "zresztą"}
 
@@ -1815,18 +1825,22 @@ def fix_foreign(flat, done, engine, lang):
 
     def one(i):
         old = done[i]
-        system = FOREIGN_PROMPT if OUT["code"] == "pl" else FOREIGN_PROMPT_EN
-        for _ in range(3 if helper else 0):
-            ask = {"oryginal": flat[i], "napis": old, "obce": foreign_words(old)}
+        gaps = GAP_PROMPT if OUT["code"] == "pl" else GAP_PROMPT_EN
+        named = FOREIGN_PROMPT if OUT["code"] == "pl" else FOREIGN_PROMPT_EN
+        holes = CYR_WORD_RE.sub(lambda m: "[...]" if len(m.group()) > 1 else m.group(), old)
+        for n in range(4 if helper else 0):   # na zmianę: luki, potem napis ze wskazanymi słowami
+            system, ask = (named, {"oryginal": flat[i], "napis": old, "obce": foreign_words(old)}) if n % 2 else \
+                          (gaps, {"oryginal": flat[i], "napis": holes})
             try:
                 raw = helper._chat([{"role": "system", "content": system},
                                     {"role": "user", "content": json.dumps(ask, ensure_ascii=False)}])
-                new = " ".join(str(json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["napis"]).split())
+                # model bywa, że poprawia się w tej samej odpowiedzi — liczy się ostatnia wersja
+                new = " ".join(str(json.loads(re.findall(r"\{[^{}]*\}", raw)[-1])["napis"]).split())
             except ToolDown:
                 raise
-            except (FatalError, ValueError, KeyError, TypeError):
+            except (FatalError, ValueError, KeyError, IndexError, TypeError):
                 continue
-            if new and 0.5 * len(old) <= len(new) <= 1.6 * len(old) + 10 and not segment_issues(flat[i], new, lang):
+            if new and "[...]" not in new and 0.5 * len(old) <= len(new) <= 1.6 * len(old) + 10 and not segment_issues(flat[i], new, lang):
                 return keep_dash(flat[i], new)
         return CYR_WORD_RE.sub(lambda m: latin_word(m.group()) if len(m.group()) > 1 else m.group(), old)
 

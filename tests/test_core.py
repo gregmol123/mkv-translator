@@ -873,16 +873,18 @@ def test_fix_foreign_asks_model_then_falls_back(monkeypatch):
 
         def _chat(self, messages, attempt=1, fmt=None):
             ask = json.loads(messages[1]["content"])
-            self.asked.append(ask["obce"])
-            return json.dumps({"napis": self.answers.get(ask["napis"], ask["napis"])}, ensure_ascii=False)
+            self.asked.append(ask["napis"])
+            first = json.dumps({"napis": ask["napis"]}, ensure_ascii=False)       # model poprawia się w tej samej odpowiedzi
+            good = json.dumps({"napis": self.answers.get(ask["napis"], ask["napis"])}, ensure_ascii=False)
+            return f"```json\n{first}\n```\n\nPoprawka:\n```json\n{good}\n```"
 
     flat = ["Влез в чужую квартиру и ушёл.", "Впрочем, это уже детали.", "Дело Олега из УБОП.", "Он сел в салоне.", "Привет."]
     done = ["Włamał się do cudzej квартиры i wyszedł.", "Wпрочем, to już szczegóły.", "Sprawa Oлега z UBOП.",
             "Usiadł w салоnie.", "Cześć."]
-    eng = Fake({done[0]: "Włamał się do cudzego mieszkania i wyszedł."})
+    eng = Fake({"Włamał się do cudzej [...] i wyszedł.": "Włamał się do cudzego mieszkania i wyszedł."})
     monkeypatch.setattr(t, "repair_engine", lambda main: eng)
     out, fixed, found = t.fix_foreign(flat, done, eng, "ru")
     assert out[0] == "Włamał się do cudzego mieszkania i wyszedł."        # poprawka modelu
     assert out[1] == "Zresztą, to już szczegóły." and out[2] == "Sprawa Olega z UBOP."    # awaryjnie bez modelu
     assert out[3] == done[3] and out[4] == "Cześć."                        # zwykłego słowa nie zgadujemy
-    assert (fixed, found) == (3, 4) and ["квартиры"] in eng.asked
+    assert (fixed, found) == (3, 4) and done[3] in eng.asked and "Usiadł w [...]." in eng.asked
