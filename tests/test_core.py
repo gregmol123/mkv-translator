@@ -869,10 +869,12 @@ def test_whole_cyrillic_word_is_flagged():
 def test_fix_foreign_asks_model_then_falls_back(monkeypatch):
     class Fake(t.OllamaEngine):
         def __init__(self, answers):
-            self.answers, self.asked = answers, []
+            self.answers, self.asked, self.variants = answers, [], {}
 
         def _chat(self, messages, attempt=1, fmt=None):
             ask = json.loads(messages[1]["content"])
+            if "kwestia" in ask:                                             # krok „kilka wersji innymi słowami”
+                return json.dumps({"wersje": self.variants.get(ask["kwestia"], [])}, ensure_ascii=False)
             self.asked.append(ask["napis"])
             first = json.dumps({"napis": ask["napis"]}, ensure_ascii=False)       # model poprawia się w tej samej odpowiedzi
             good = json.dumps({"napis": self.answers.get(ask["napis"], ask["napis"])}, ensure_ascii=False)
@@ -888,3 +890,7 @@ def test_fix_foreign_asks_model_then_falls_back(monkeypatch):
     assert out[1] == "Zresztą, to już szczegóły." and out[2] == "Sprawa Olega z UBOP."    # awaryjnie bez modelu
     assert out[3] == done[3] and out[4] == "Cześć."                        # zwykłego słowa nie zgadujemy
     assert (fixed, found) == (3, 4) and done[3] in eng.asked and "Usiadł w [...]." in eng.asked
+    # model zawsze skleja ten sam wyraz: pomaga dopiero inne sformułowanie (pierwsza wersja bez cyrylicy)
+    src, bad = "Я сразу заподозрила Павла.", "Od razu zapдозrzyłam Pawła."
+    eng.variants[src] = ["Od razu zapдозrzyłam Pawła.", "Od razu podejrzewałam Pawła.", "Pomyślałam o Pawle."]
+    assert t.fix_foreign([src], [bad], eng, "ru") == (["Od razu podejrzewałam Pawła."], 1, 1)

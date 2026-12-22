@@ -1795,6 +1795,15 @@ GAP_PROMPT_EN = """Words are missing from an English movie subtitle — each gap
 You get JSON: "oryginal" (source text) and "napis" (the subtitle with gaps). Fill the gaps with English words that
 match the source and fix the grammar of neighbouring words if needed; transliterate names. Leave the rest unchanged.
 Use Latin letters only. Return only JSON: {"napis": "..."}"""
+# przy niektórych słowach ("zapдозrzyła") model zawsze wchodzi w ten sam sklejony wyraz — inne sformułowanie go omija
+VARIANTS_PROMPT = """Przetłumacz kwestię filmową na polski na 4 różne sposoby. Każda wersja ma używać INNEGO czasownika albo
+innego sformułowania niż pozostałe (synonimy, inny szyk), ale znaczyć to samo i brzmieć naturalnie. "kontekst" to
+poprzednie kwestie — tylko do zrozumienia, nie tłumacz ich. Pisz wyłącznie polskimi literami, bez cyrylicy.
+Zwróć wyłącznie JSON: {"wersje": ["...", "...", "...", "..."]}"""
+VARIANTS_PROMPT_EN = """Translate the movie line into English in 4 different ways. Each version must use a DIFFERENT verb or
+wording (synonyms, word order) but mean the same and sound natural. "kontekst" holds the previous lines — for
+understanding only, do not translate them. Use Latin letters only.
+Return only JSON: {"wersje": ["...", "...", "...", "..."]}"""
 # słowa, przy których model uparcie zostawia cyrylicę (klucz: zapis ru_translit)
 FOREIGN_FALLBACK = {"wproczem": "zresztą"}
 
@@ -1828,20 +1837,25 @@ def fix_foreign(flat, done, engine, lang):
         gaps = GAP_PROMPT if OUT["code"] == "pl" else GAP_PROMPT_EN
         named = FOREIGN_PROMPT if OUT["code"] == "pl" else FOREIGN_PROMPT_EN
         holes = CYR_WORD_RE.sub(lambda m: "[...]" if len(m.group()) > 1 else m.group(), old)
-        for n in range(4 if helper else 0):   # na zmianę: luki, potem napis ze wskazanymi słowami
-            system, ask = (named, {"oryginal": flat[i], "napis": old, "obce": foreign_words(old)}) if n % 2 else \
-                          (gaps, {"oryginal": flat[i], "napis": holes})
+        steps = [(gaps, {"oryginal": flat[i], "napis": holes}),
+                 (named, {"oryginal": flat[i], "napis": old, "obce": foreign_words(old)})] + \
+                [(VARIANTS_PROMPT if OUT["code"] == "pl" else VARIANTS_PROMPT_EN,
+                  {"kwestia": flat[i], "kontekst": flat[max(0, i - REPAIR_CONTEXT):i]})] * 2
+        for system, ask in steps if helper else ():
             try:
                 raw = helper._chat([{"role": "system", "content": system},
                                     {"role": "user", "content": json.dumps(ask, ensure_ascii=False)}])
                 # model bywa, że poprawia się w tej samej odpowiedzi — liczy się ostatnia wersja
-                new = " ".join(str(json.loads(re.findall(r"\{[^{}]*\}", raw)[-1])["napis"]).split())
+                data = json.loads(re.findall(r"\{[^{}]*\}", raw)[-1])
+                versions = list(data["wersje"]) if "wersje" in data else [data["napis"]]
             except ToolDown:
                 raise
             except (FatalError, ValueError, KeyError, IndexError, TypeError):
                 continue
-            if new and "[...]" not in new and 0.5 * len(old) <= len(new) <= 1.6 * len(old) + 10 and not segment_issues(flat[i], new, lang):
-                return keep_dash(flat[i], new)
+            for new in (" ".join(str(v).split()) for v in versions):
+                if new and "[...]" not in new and 0.5 * len(old) <= len(new) <= 1.6 * len(old) + 10 \
+                        and not segment_issues(flat[i], new, lang):
+                    return keep_dash(flat[i], new)
         return CYR_WORD_RE.sub(lambda m: latin_word(m.group()) if len(m.group()) > 1 else m.group(), old)
 
     with ThreadPoolExecutor(max_workers=REPAIR_PARALLEL) as pool:
